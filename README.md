@@ -27,7 +27,7 @@ This adaptation was **vibe-coded with ChatGPT**, through iterative prompting and
 
 ## Screenshots
 
-Actual captures from the working application on a 1280 × 800 Echo Show 8, showing real Spotify tracks and the existing interface. No simulated interface images are used.
+Actual captures from the working application on a 1280 × 800 Echo Show 8, showing the NCS release Everything by Diamond Eyes and the existing interface. No simulated interface images are used.
 
 | Synchronized lyrics | Live Spotify queue |
 | --- | --- |
@@ -43,7 +43,7 @@ Actual captures from the working application on a 1280 × 800 Echo Show 8, showi
 
 [More screenshots](screenshots/README.md).
 
-Album artwork, songs and lyrics belong to their respective rights holders. Screenshots demonstrate the interface; their media content is not covered by this project's MIT license.
+Featured track: [Diamond Eyes - Everything (NCS Release)](https://ncs.io/Everything), released by NoCopyrightSounds. Album artwork, songs and lyrics belong to their respective rights holders. Screenshots demonstrate the interface; their media content is not covered by this project's MIT license.
 
 ## Features
 
