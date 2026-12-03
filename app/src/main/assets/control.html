@@ -1,0 +1,2614 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0b0d">
+<title>Rusty Remote Control</title>
+<style>
+  /*
+   * Status-dock design: the page opens on what the device is doing right now (dock LED + live
+   * meter), a single segmented switch answers "what is it showing", two channel-strip faders
+   * replace slider-in-a-box controls, the lock-screen theme sits in the Source card that
+   * selects it, and once-a-month tasks (slideshow sources, software) collapse into a Service
+   * accordion at the bottom. Voices are the device's own settings, not this page's.
+   */
+  :root {
+    --bg: #0a0b0d;
+    --bg-glow: rgba(69, 212, 131, 0.07);
+    --card: #131518;
+    --card-border: #24272c;
+    --card-top: rgba(255, 255, 255, 0.045);
+    --slab: #0d0f11;
+    --text: #f2f4f3;
+    --muted: #8b929c;
+    --accent: #45d483;
+    --accent-ink: #04120a;
+    --accent-glow: rgba(69, 212, 131, 0.35);
+    --pending: #e2c069;
+    --error: #ff8a80;
+    --radius: 16px;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, monospace;
+  }
+
+  * , *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  /* `.card`/`.notice` etc. below set their own `display`, which otherwise wins the cascade over
+     the user-agent's `[hidden] { display: none }` (same specificity, author beats UA) and leaves
+     a "hidden" element visible. Force it. */
+  [hidden] { display: none !important; }
+
+  html { color-scheme: dark; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(60vh 60vh at 85% -10%, var(--bg-glow), transparent 70%),
+      var(--bg);
+    color: var(--text);
+    font: 16px/1.45 -apple-system, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px calc(32px + env(safe-area-inset-bottom));
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  main { max-width: 760px; margin: 0 auto; display: grid; gap: 14px; }
+
+  /* Bento on wide screens: everything spans the row except Screen and Volume, which pair up —
+     they are the device's two output levels and read as one row of faders. */
+  @media (min-width: 720px) {
+    main { grid-template-columns: 1fr 1fr; }
+    #dock, #source-card, #announce-card, #camshare-card, #service-card { grid-column: 1 / -1; }
+    /* Fixed-volume device: nothing left to pair with, so Screen takes the whole row rather
+       than sitting half-width beside a hole. */
+    body.no-volume #screen-card { grid-column: 1 / -1; }
+  }
+
+  a, button, input, [tabindex] { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+
+  .card {
+    background: linear-gradient(var(--card-top), transparent 28%), var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .lab {
+    margin: 0;
+    font-size: 0.68rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ico { display: inline-flex; width: 15px; height: 15px; flex: none; }
+  .ico svg { width: 100%; height: 100%; display: block; }
+
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  /* ================================================================
+     Status dock: what the device is doing, at a glance.
+     ================================================================ */
+  #dock {
+    display: flex;
+    /* .card sets flex-direction: column; without this the dock stacks and `align-items:
+       center` centers everything horizontally instead of vertically centering the row. */
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    padding: 18px 16px;
+  }
+
+  .dock-led {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px 2px var(--accent-glow);
+    flex: none;
+  }
+  .dock-led.idle { background: var(--muted); box-shadow: none; opacity: 0.6; }
+
+  .dock-id { min-width: 0; flex: 1; }
+  .dock-id h1 { margin: 0; font-size: 1.15rem; font-weight: 650; letter-spacing: -0.01em; }
+  .dock-id p { margin: 2px 0 0; color: var(--muted); font-size: 0.82rem;
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .eq { display: flex; align-items: flex-end; gap: 3px; height: 26px; flex: none; }
+  .eq i { width: 4px; border-radius: 2px; background: var(--accent); height: 30%; opacity: 0.9; }
+  .eq.playing i { animation: eq 1.1s ease-in-out infinite; }
+  .eq.playing i:nth-child(2) { animation-delay: -0.9s; }
+  .eq.playing i:nth-child(3) { animation-delay: -0.6s; }
+  .eq.playing i:nth-child(4) { animation-delay: -0.3s; }
+  .eq.playing i:nth-child(5) { animation-delay: -0.7s; }
+  .eq:not(.playing) i { height: 18%; background: var(--muted); opacity: 0.45; }
+  @keyframes eq { 0%,100% { height: 22%; } 50% { height: 96%; } }
+
+  /* ================================================================
+     Source: segmented selector with a sliding thumb.
+     ================================================================ */
+  .segmented {
+    position: relative;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    background: var(--slab);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 4px;
+  }
+  .segmented.inert { opacity: 0.5; }
+  .segmented .thumb {
+    position: absolute;
+    top: 4px; bottom: 4px; left: 4px;
+    width: 25%;
+    border-radius: 9px;
+    background: #1d2126;
+    border: 1px solid #2c3138;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+    transition: transform 0.28s cubic-bezier(0.3, 0.9, 0.3, 1), width 0.28s cubic-bezier(0.3, 0.9, 0.3, 1);
+    pointer-events: none;
+  }
+  .segmented .thumb.pending { animation: thumbpulse 1.1s ease-in-out infinite; }
+  .segmented.inert .thumb { display: none; }
+  @keyframes thumbpulse { 50% { border-color: var(--pending); } }
+  .segmented button {
+    position: relative;
+    z-index: 1;
+    background: none; border: 0;
+    min-height: 48px;
+    border-radius: 9px;
+    color: var(--muted);
+    font-size: 0.82rem;
+    font-weight: 550;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 3px;
+  }
+  .segmented button .ico { width: 17px; height: 17px; }
+  .segmented button[aria-pressed="true"] { color: var(--text); }
+  .segmented button[aria-pressed="true"] .ico { color: var(--accent); }
+
+  /* Settings that belong to the selected source, inset under the switch that selects it. Each
+     strip shows only while its own source is selected — Lock screen theme under Lock, Dashboard
+     on screen under Home, Camera on screen under Camera — so the card only ever carries the
+     controls for what you picked. The theme can still be set from anywhere through
+     POST /api/lockscreen (Home Assistant automations do); only this page gates it. */
+  .context-strip {
+    background: var(--slab);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .context-strip .lab { font-size: 0.62rem; }
+
+  /* Screen's heading row is as tall as its 44px power button; Volume has no button, so match
+     the height explicitly or the two faders sit at different heights side by side. */
+  #volume-heading { min-height: 44px; }
+
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between;
+    min-height: 44px; gap: 12px;
+  }
+  .switch-row .sub { color: var(--muted); font-size: 0.8rem; margin-top: 1px; }
+
+  .switch {
+    width: 50px; height: 30px; flex: none;
+    border-radius: 999px;
+    border: 1px solid var(--card-border);
+    background: var(--slab);
+    padding: 0;
+    position: relative;
+    transition: background 0.2s, border-color 0.2s;
+  }
+  .switch i {
+    position: absolute; top: 3px; left: 3px;
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #565e68;
+    transition: transform 0.22s cubic-bezier(0.3, 0.9, 0.3, 1), background 0.2s;
+  }
+  .switch[aria-checked="true"] { background: rgba(69, 212, 131, 0.18); border-color: var(--accent); }
+  .switch[aria-checked="true"] i { transform: translateX(20px); background: var(--accent); }
+  /* In flight: the knob sits mid-travel so neither end reads as confirmed. */
+  .switch.pending i { transform: translateX(10px); background: var(--pending); animation: warm 1.1s ease-in-out infinite; }
+  @keyframes warm {
+    0%, 100% { background: var(--pending); box-shadow: 0 0 0 0 rgba(226,192,105,0); }
+    50%      { box-shadow: 0 0 10px 2px rgba(226,192,105,0.5); }
+  }
+
+  /* ================================================================
+     Faders: sliders as channel strips.
+     ================================================================ */
+  .fader { display: flex; flex-direction: column; gap: 8px; }
+  .fader-head { display: flex; align-items: baseline; justify-content: space-between; }
+  .fader-head .val { font-family: var(--mono); font-size: 1.35rem; font-weight: 600;
+                     transition: transform 0.15s, color 0.15s; }
+  .fader.dragging .val { transform: scale(1.12); color: var(--accent); }
+  .fader-head .unit { color: var(--muted); font-size: 0.8rem; margin-left: 2px; }
+
+  .fader-track { position: relative; height: 44px; }
+  .fader-track .ticks {
+    position: absolute; inset: 0 2px;
+    background-image: repeating-linear-gradient(to right,
+      #262b31 0 1px, transparent 1px calc(100% / 10));
+    background-size: calc(100% - 1px) 8px;
+    background-position: 0 center;
+    background-repeat: no-repeat;
+    opacity: 0.9;
+    pointer-events: none;
+  }
+  .fader-track input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    margin: 0; background: none;
+  }
+  .fader-track input::-webkit-slider-runnable-track { height: 100%; background: none; }
+  .fader-track input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 20px; height: 36px; margin-top: 4px;
+    border-radius: 7px;
+    background: linear-gradient(#f4f6f5, #c9cfd4);
+    border: 1px solid #0a0b0d;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.4);
+  }
+  .fader-track input::-moz-range-track { height: 100%; background: none; }
+  .fader-track input::-moz-range-thumb {
+    width: 20px; height: 36px; border-radius: 7px;
+    background: linear-gradient(#f4f6f5, #c9cfd4);
+    border: 1px solid #0a0b0d;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+  }
+  .fader-track .fill {
+    position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+    height: 6px; border-radius: 3px;
+    background: linear-gradient(90deg, rgba(69,212,131,0.5), var(--accent));
+    box-shadow: 0 0 12px var(--accent-glow);
+    pointer-events: none;
+    width: 0%;
+  }
+  .fader.off .fill { background: #333941; box-shadow: none; }
+  .fader.off .val { color: var(--muted); }
+
+  /* Visually hidden but still reachable by assistive tech — the announcement Brightness's
+     static label deliberately no longer carries (see .pwr's aria-label + aria-pressed instead). */
+  .sr-only {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .pwr {
+    width: 44px; height: 44px; flex: none;
+    border-radius: 50%;
+    border: 1px solid var(--card-border);
+    background: var(--slab);
+    display: grid; place-items: center;
+    color: var(--muted);
+    transition: color 0.2s, border-color 0.2s, box-shadow 0.25s;
+  }
+  .pwr[aria-pressed="true"] {
+    color: var(--accent);
+    border-color: var(--accent);
+    box-shadow: 0 0 14px var(--accent-glow), inset 0 0 8px rgba(69,212,131,0.15);
+  }
+  .pwr svg { width: 19px; height: 19px; }
+
+  /* ================================================================
+     Announce
+     ================================================================ */
+  .announce-input {
+    display: flex; align-items: center; gap: 6px;
+    background: var(--slab);
+    border: 1px solid var(--card-border);
+    border-radius: 999px;
+    padding: 4px 4px 4px 16px;
+    transition: border-color 0.2s;
+  }
+  .announce-input:focus-within { border-color: var(--accent); }
+  .announce-input input {
+    flex: 1; min-width: 0;
+    background: none; border: 0; color: var(--text);
+    font: inherit; min-height: 44px;
+  }
+  .announce-input input:focus { outline: none; }
+  .announce-input input::placeholder { color: var(--muted); }
+
+  /* Which of the device's downloaded voices speaks — the same setting the on-device picker
+     edits, so a change here persists device-wide, not just for the next announcement.
+     Collapsed, the row shows ONE chip naming the active voice (chevron = it opens); tapping
+     it unfolds every installed voice in the lock-screen theme-chips style, and picking one
+     saves it and folds the row back. */
+  .voice-line { display: flex; align-items: center; gap: 12px; }
+  .voice-line .lab { flex: none; }
+  .voice-line .chips { flex: 1; min-width: 0; }
+  #announce-voices .chip { display: inline-flex; align-items: center; gap: 8px; }
+  /* The selected voice carries the dock's LED, so "this is what will speak" reads at a glance. */
+  #announce-voices .chip[aria-pressed="true"]::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px 1px var(--accent-glow);
+    flex: none;
+  }
+  #announce-voices .chip .sub { font-size: 0.7rem; color: var(--muted); }
+  #announce-voices .chip .chev {
+    width: 7px; height: 7px; margin-left: 2px; flex: none;
+    border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+    transform: rotate(-45deg);
+  }
+  /* Save in flight: the tapped chip pulses like the segmented switch's pending thumb. */
+  #announce-voices .chip.pending { animation: thumbpulse 1.1s ease-in-out infinite; }
+  .send {
+    flex: none; width: 44px; height: 44px;
+    border-radius: 50%; border: 0;
+    background: var(--accent); color: var(--accent-ink);
+    display: grid; place-items: center;
+    transition: transform 0.12s;
+  }
+  .send:active { transform: scale(0.92); }
+  .send svg { width: 18px; height: 18px; }
+
+  /* Accent pill action button — the same physical language as `.send`, stretched into a
+     text button for standalone actions like "Save Filters" / "Update" that aren't part of a
+     composer. */
+  .btn {
+    min-height: 44px;
+    padding: 0 20px;
+    border-radius: 999px;
+    border: 0;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+    font-size: 0.9rem;
+    transition: transform 0.12s, opacity 0.2s;
+  }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+
+  /* ================================================================
+     Camera share: THIS device's own camera, offered to other Rustys and any RTSP viewer. A
+     power button like Screen's, a status line, the lens chips and the address to watch at.
+     ================================================================ */
+  .status.pending { color: var(--pending); }
+  .url-row {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--slab);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 6px 6px 6px 12px;
+  }
+  .url-row code {
+    flex: 1; min-width: 0;
+    font-family: var(--mono); font-size: 0.8rem; color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .btn.small { min-height: 36px; padding: 0 14px; font-size: 0.8rem; }
+
+  /* ================================================================
+     Cameras: a chip strip under the source switch, exactly like the lock
+     screen's themes. The page selects WHICH camera the device shows; it
+     never renders camera imagery itself.
+     ================================================================ */
+  /* Live camera: the accent dot + glow the dock uses, because it is the one thing in this strip
+     that is happening right now. Drawn on the chip's ::before so a chip with no dot keeps the
+     same text metrics as one with. */
+  #camera-chips .chip { display: inline-flex; align-items: center; gap: 7px; }
+  #camera-chips .chip.live::before {
+    content: "";
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--accent);
+    box-shadow: 0 0 8px 1px var(--accent-glow);
+    animation: livepulse 1.1s ease-in-out infinite;
+  }
+  @keyframes livepulse {
+    0%, 100% { box-shadow: 0 0 8px 1px var(--accent-glow); }
+    50% { box-shadow: 0 0 14px 4px var(--accent-glow); }
+  }
+  /* The Grid chip is a destination like the others, but it is not a camera — a hairline rule
+     after it keeps "no camera" visually apart from the list of cameras. */
+  #camera-chips .chip.grid-chip { margin-right: 9px; position: relative; }
+  #camera-chips .chip.grid-chip::after {
+    content: "";
+    position: absolute; right: -9px; top: 20%; bottom: 20%;
+    border-right: 1px solid var(--card-border);
+  }
+
+  /* ================================================================
+     Service accordion + chips + toast
+     ================================================================ */
+  details.service { border-top: 1px solid var(--card-border); }
+  details.service:first-of-type { border-top: 0; }
+  details.service summary {
+    list-style: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-height: 52px; cursor: pointer; font-weight: 550; font-size: 0.95rem;
+  }
+  details.service summary::-webkit-details-marker { display: none; }
+  details.service summary .hint { color: var(--muted); font-weight: 400; font-size: 0.83rem;
+    margin-left: auto; text-align: right; }
+  details.service summary .chev { flex: none; color: var(--muted); transition: transform 0.2s; }
+  details[open] summary .chev { transform: rotate(90deg); }
+  details.service .body { padding: 2px 0 14px; display: flex; flex-direction: column; gap: 12px; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    border-radius: 999px;
+    border: 1px solid var(--card-border);
+    background: var(--slab);
+    color: var(--muted);
+    padding: 0 14px; min-height: 44px;
+    font-size: 0.85rem;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  .chip[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--text);
+    background: rgba(69, 212, 131, 0.12);
+  }
+
+  .filter-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .filter-group .group-label {
+    color: var(--muted);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  .filter-empty { color: var(--muted); font-size: 0.83rem; }
+
+  .progress { height: 6px; border-radius: 3px; background: var(--slab); overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0%;
+    background: linear-gradient(90deg, rgba(69,212,131,0.5), var(--accent)); }
+
+  .notice { margin: 0; color: var(--muted); font-size: 0.83rem;
+    border-left: 2px solid var(--card-border); padding-left: 10px; }
+  .status { margin: 0; color: var(--accent); font-size: 0.83rem; }
+  .error-text { margin: 0; color: var(--error); font-size: 0.83rem; }
+
+  /* Fallback for release notes with no sections to read: plain text in a <pre> so the line
+     structure survives, wrapped like body text on narrow screens. */
+  .update-notes {
+    font-family: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* ================================================================
+     Software: the update on offer. The device reads the release notes into sections
+     (latest.sections); each entry shows its first sentence, the rest behind Show details.
+     ================================================================ */
+  #dock { flex-wrap: wrap; }
+  .update-strip {
+    flex: 1 0 100%;
+    display: flex; align-items: center; gap: 10px;
+    min-height: 44px; padding: 0 14px;
+    border-radius: 12px;
+    background: rgba(69, 212, 131, 0.08);
+    border: 1px solid rgba(69, 212, 131, 0.22);
+    color: var(--text); text-decoration: none; font-size: 0.88rem;
+  }
+  .update-strip .grow { flex: 1; min-width: 0; }
+  .update-strip .go { color: var(--accent); font-weight: 600; white-space: nowrap; }
+  .live-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--accent); box-shadow: 0 0 8px 1px var(--accent-glow);
+  }
+  details.service summary .hint.available { color: var(--accent); font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: flex-end; gap: 7px; }
+
+  .release-panel {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+    padding: 14px; border-radius: 12px;
+    background: var(--slab); border: 1px solid var(--card-border);
+  }
+  .release-panel .lab { margin-bottom: 2px; }
+  .release-version { font-size: 1.1rem; white-space: nowrap; }
+  .release-version .from { color: var(--muted); }
+  .release-version .to { font-weight: 600; }
+  .release-meta { margin: 0; color: var(--muted); font-size: 0.8rem; text-align: right; white-space: pre-line; }
+  /* A phone has no room for the meta beside the versions: stack them. */
+  @media (max-width: 480px) {
+    .release-panel { flex-direction: column; align-items: flex-start; gap: 8px; }
+    .release-meta { text-align: left; }
+  }
+  #update-button { flex: none; white-space: nowrap; }
+
+  /* CSS columns rather than a grid: the browser balances the sections' heights across the two
+     columns, the way the device's About card splits them, and never breaks a section. */
+  .release-sections { display: block; }
+  @media (min-width: 720px) { .release-sections { columns: 2; column-gap: 28px; } }
+  .release-section { display: flex; flex-direction: column; gap: 10px; break-inside: avoid; margin-bottom: 18px; }
+  .release-heading {
+    margin: 0; display: flex; align-items: center; gap: 8px;
+    font-size: 0.68rem; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 600;
+    color: var(--muted);
+  }
+  .release-heading::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: currentColor; }
+  .release-heading .count { color: var(--muted); font-weight: 400; letter-spacing: 0; }
+  .release-heading.added { color: var(--accent); }
+  .release-heading.changed { color: #e2c069; }
+  .release-heading.optimizations { color: #c4a3ff; }
+  .release-heading.fixed { color: #7fb0ff; }
+  .release-section ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+  .release-section li { display: flex; gap: 10px; align-items: flex-start; }
+  .release-section li::before {
+    content: ""; width: 5px; height: 5px; border-radius: 50%; background: #565e68;
+    flex: none; margin-top: 9px;
+  }
+  .release-entry { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .release-title { font-size: 0.9rem; line-height: 1.4; color: #e6e9e8; }
+  .release-detail { font-size: 0.83rem; line-height: 1.45; color: var(--muted); }
+  .release-sections:not(.details) .release-detail { display: none; }
+
+  .btn.ghost { background: var(--slab); color: var(--text); border: 1px solid var(--card-border); font-weight: 500; }
+  .release-link { color: var(--accent); font-size: 0.83rem; text-decoration: none; }
+  .checked-line { margin: 0; color: var(--muted); font-size: 0.8rem; }
+
+  #toast {
+    position: fixed;
+    left: 50%; bottom: calc(20px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 20px);
+    background: #1b1e22;
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 10px 16px;
+    font-size: 0.88rem;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.55);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.25s, transform 0.25s;
+    display: flex; align-items: center; gap: 8px;
+    max-width: min(420px, calc(100vw - 32px));
+    z-index: 10;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast.stuck { border-color: var(--error); }
+  #toast .tdot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+  #toast.stuck .tdot { background: var(--error); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* -----------------------------------------------------------------------
+     Login overlay
+     Shown when any API call answers 401 (the device requires a password).
+     The page itself is served without auth -- this overlay IS the login. */
+  #login-overlay {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(6, 7, 9, 0.88); backdrop-filter: blur(6px);
+    padding: 24px;
+  }
+  #login-overlay[hidden] { display: none; }
+  .login-card {
+    background: var(--card); border: 1px solid var(--card-border);
+    border-radius: var(--radius); padding: 22px; width: 100%; max-width: 340px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+  }
+  .login-card h2 { font-size: 16px; margin: 0 0 6px; color: var(--text); }
+  .login-card p.hint { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  .login-card input {
+    width: 100%; box-sizing: border-box; background: var(--slab);
+    border: 1px solid var(--card-border); border-radius: 10px;
+    color: var(--text); font: inherit; font-size: 15px; padding: 10px 12px;
+  }
+  .login-card input:focus { outline: none; border-color: var(--accent); }
+  .login-card button {
+    width: 100%; margin-top: 12px; border: 0; border-radius: 10px;
+    background: var(--accent); color: var(--accent-ink);
+    font: inherit; font-size: 15px; font-weight: 600; padding: 10px 12px; cursor: pointer;
+  }
+  #login-error { color: var(--error); font-size: 13px; margin: 10px 0 0; }
+</style>
+</head>
+<body>
+<main>
+
+  <!-- Status dock -->
+  <section id="dock" class="card" aria-label="Device status">
+    <span id="led" class="dock-led"></span>
+    <div class="dock-id">
+      <h1 id="dev-name">Rusty</h1>
+      <p><span id="dev-state">Idle</span></p>
+    </div>
+    <div id="eq" class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <a id="update-strip" class="update-strip" href="#update-card" hidden>
+      <span class="live-dot" aria-hidden="true"></span>
+      <span id="update-strip-text" class="grow"></span>
+      <span class="go">What's new &rsaquo;</span>
+    </a>
+  </section>
+
+  <!-- Source -->
+  <section id="source-card" class="card" aria-labelledby="source-heading">
+    <p class="lab" id="source-heading">Source</p>
+    <div id="segmented" class="segmented" role="group" aria-labelledby="source-heading">
+      <span id="seg-thumb" class="thumb"></span>
+    </div>
+    <p id="source-status" class="notice" role="status" aria-live="polite"></p>
+
+    <div id="lockscreen-strip" class="context-strip" hidden>
+      <p class="lab" id="lockscreen-heading">Lock screen theme</p>
+      <div id="theme-chips" class="chips" role="group" aria-labelledby="lockscreen-heading"></div>
+      <p id="lockscreen-error" class="error-text" hidden></p>
+    </div>
+
+    <div id="dashboard-strip" class="context-strip" hidden>
+      <p class="lab" id="dashboard-heading">Dashboard on screen</p>
+      <div id="dashboard-chips" class="chips" role="group" aria-labelledby="dashboard-heading"></div>
+      <p id="dashboard-error" class="error-text" hidden></p>
+    </div>
+
+    <div id="camera-strip" class="context-strip" data-endpoint="/api/cameras" hidden>
+      <p class="lab" id="camera-heading">Camera on screen</p>
+      <div id="camera-chips" class="chips" role="group" aria-labelledby="camera-heading"></div>
+      <p id="camera-error" class="error-text" hidden></p>
+    </div>
+
+    <div class="switch-row">
+      <div>
+        <span id="foreground-label">On screen</span>
+        <div class="sub">Bring Rusty in front of other apps</div>
+      </div>
+      <button id="foreground-switch" type="button" class="switch" role="switch" aria-checked="false"
+              aria-labelledby="foreground-label"><i></i></button>
+    </div>
+
+    <p id="source-note" class="notice" hidden>
+      Rusty isn't on screen right now &mdash; it can't change what it's showing until it's back.
+    </p>
+    <p id="foreground-note" class="notice" hidden>
+      Rusty can't move its own window: grant "Display over other apps" to Rusty on the device.
+    </p>
+    <p id="source-error" class="error-text" hidden></p>
+  </section>
+
+  <!-- Screen -->
+  <section id="screen-card" class="card" aria-labelledby="screen-heading">
+    <div class="switch-row" style="min-height:auto">
+      <p class="lab" id="screen-heading">Screen</p>
+      <button id="screen-pwr" type="button" class="pwr" aria-pressed="false" aria-label="Screen on or off">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
+      </button>
+    </div>
+    <p id="screen-availability-note" class="notice" hidden></p>
+    <p id="screen-status-label" class="sr-only" role="status" aria-live="polite">Screen is off</p>
+    <div id="bright-fader" class="fader">
+      <div class="fader-head">
+        <span>Brightness</span>
+        <span><span id="bright-val" class="val mono">1</span><span class="unit">%</span></span>
+      </div>
+      <div class="fader-track">
+        <span class="ticks"></span>
+        <span id="bright-fill" class="fill"></span>
+        <input id="bright-range" type="range" min="1" max="100" value="1" aria-label="Screen brightness">
+      </div>
+    </div>
+    <p id="screen-mode-hint" class="notice" hidden></p>
+    <p id="screen-error" class="error-text" hidden></p>
+  </section>
+
+  <!-- Volume -->
+  <section id="volume-card" class="card" aria-labelledby="volume-heading" hidden>
+    <p class="lab" id="volume-heading">Volume</p>
+    <div id="vol-fader" class="fader">
+      <div class="fader-head">
+        <span>Level</span>
+        <span><span id="vol-val" class="val mono">0</span><span class="unit">%</span></span>
+      </div>
+      <div class="fader-track">
+        <span class="ticks"></span>
+        <span id="vol-fill" class="fill"></span>
+        <input id="vol-range" type="range" min="0" max="100" value="0" aria-label="Volume">
+      </div>
+    </div>
+    <p id="volume-error" class="error-text" hidden></p>
+  </section>
+
+  <!-- Announce -->
+  <section id="announce-card" class="card" aria-labelledby="announce-heading">
+    <p class="lab" id="announce-heading">Announce</p>
+    <div class="announce-input">
+      <input id="announce-text" type="text" maxlength="4000" autocomplete="off"
+             placeholder="Type a message to speak&hellip;" aria-label="Message to speak on the device">
+      <button id="announce-send" type="button" class="send" aria-label="Speak on the device">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="M12 5l7 7-7 7"/></svg>
+      </button>
+    </div>
+    <div class="voice-line" id="voice-line" hidden>
+      <span class="lab" id="announce-voice-label">Voice</span>
+      <div id="announce-voices" class="chips" role="group" aria-labelledby="announce-voice-label"></div>
+    </div>
+    <p id="announce-status" class="status" role="status" aria-live="polite" hidden></p>
+    <p id="announce-error" class="error-text" hidden></p>
+  </section>
+
+  <!-- Camera share: hidden until /api/state says cameraShare.supported -->
+  <section id="camshare-card" class="card" aria-labelledby="camshare-heading" hidden>
+    <div class="switch-row" style="min-height:auto">
+      <div>
+        <p class="lab" id="camshare-heading">Camera share</p>
+        <p class="sub">This device's camera</p>
+      </div>
+      <button id="camshare-pwr" type="button" class="pwr" aria-pressed="false" aria-label="Camera share on or off">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 10l4.5-2.5v9L15 14"/><rect x="3" y="6" width="12" height="12" rx="2"/></svg>
+      </button>
+    </div>
+    <p id="camshare-status" class="status" role="status" aria-live="polite" hidden></p>
+    <p id="camshare-notice" class="notice" hidden></p>
+    <p id="camshare-error" class="error-text" hidden></p>
+    <div class="voice-line" id="camshare-lens" hidden>
+      <span class="lab" id="camshare-lens-label">Lens</span>
+      <div id="camshare-chips" class="chips" role="group" aria-labelledby="camshare-lens-label"></div>
+    </div>
+    <div id="camshare-url" class="url-row" hidden>
+      <code id="camshare-url-text"></code>
+      <button id="camshare-copy" type="button" class="btn small">Copy</button>
+    </div>
+  </section>
+
+  <!-- Service -->
+  <section id="service-card" class="card" aria-labelledby="service-heading">
+    <p class="lab" id="service-heading">Service</p>
+
+    <details class="service" id="filters-card">
+      <summary>
+        Slideshow sources
+        <span id="filters-summary" class="hint">Everything</span>
+        <span class="chev" aria-hidden="true">&rsaquo;</span>
+      </summary>
+      <div class="body">
+        <div class="filter-group">
+          <span id="albums-label" class="group-label">Albums</span>
+          <p id="albums-error" class="error-text" hidden></p>
+          <div id="albums-list" class="chips" role="group" aria-labelledby="albums-label"></div>
+        </div>
+
+        <div class="filter-group">
+          <span id="people-label" class="group-label">People</span>
+          <p id="people-error" class="error-text" hidden></p>
+          <div id="people-list" class="chips" role="group" aria-labelledby="people-label"></div>
+        </div>
+
+        <div class="filter-group">
+          <span id="tags-label" class="group-label">Tags</span>
+          <p id="tags-error" class="error-text" hidden></p>
+          <div id="tags-list" class="chips" role="group" aria-labelledby="tags-label"></div>
+        </div>
+
+        <div class="switch-row">
+          <p id="filters-status" class="status" role="status" aria-live="polite" hidden></p>
+          <button id="filters-save" type="button" class="btn" disabled>Save Filters</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="service" id="update-card">
+      <summary>
+        Software
+        <span id="update-summary" class="hint">Checking&hellip;</span>
+        <span class="chev" aria-hidden="true">&rsaquo;</span>
+      </summary>
+      <div class="body">
+        <p id="update-installed" class="status">Installed <span id="dev-version" class="mono"></span></p>
+        <div id="update-release" class="release-panel" hidden>
+          <div>
+            <p class="lab">New version</p>
+            <span id="update-version" class="mono release-version"></span>
+          </div>
+          <p id="update-meta" class="release-meta"></p>
+        </div>
+        <div id="update-sections" class="release-sections" hidden></div>
+        <pre id="update-notes" class="notice update-notes" hidden></pre>
+        <div id="update-notes-actions" class="switch-row" hidden>
+          <button id="update-details" type="button" class="btn ghost small" aria-expanded="false">Show details</button>
+          <a id="update-link" class="release-link" href="#" target="_blank" rel="noopener">Release page &#8599;</a>
+        </div>
+        <div id="update-progress" class="progress" hidden><i id="update-progress-bar"></i></div>
+        <p id="update-error" class="error-text" hidden></p>
+        <div class="switch-row">
+          <p id="update-status" class="status" role="status" aria-live="polite">Checking for updates&hellip;</p>
+          <button id="update-button" type="button" class="btn" hidden>Update</button>
+        </div>
+        <div class="switch-row">
+          <p id="update-checked" class="checked-line"></p>
+          <button id="update-check" type="button" class="btn ghost small">Check now</button>
+        </div>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"><span class="tdot"></span><span id="toast-text"></span></div>
+
+<!-- Password gate: hidden until a request answers 401. Submitting stores the password locally
+     and reloads, so every card re-initialises with the credential attached. -->
+<div id="login-overlay" hidden>
+  <form class="login-card" id="login-form">
+    <h2>This device asks for a password</h2>
+    <p class="hint">Set in the device’s Remote Control settings.</p>
+    <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" />
+    <p id="login-error" hidden></p>
+    <button type="submit">Unlock</button>
+  </form>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var REFRESH_INTERVAL_MS = 5000;
+
+  /**
+   * Line icons, drawn in currentColor. Deliberately generic shapes rather than any service's
+   * mark: a note for the music receiver, a house for Home Assistant, a display for the DLNA
+   * renderer, a moon for the idle lock screen.
+   */
+  var ICONS = {
+    spotify: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17V4l11-2v13"/><circle cx="6" cy="17" r="3"/><circle cx="17" cy="15" r="3"/></svg>',
+    home_assistant: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5.5 9.8V20h13V9.8"/><path d="M10 20v-5h4v5"/></svg>',
+    dlna: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8.5 21h7"/><path d="M12 17v4"/></svg>',
+    camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 9.2l8.2-4.6a1.8 1.8 0 0 1 2.4.7l1.5 2.6a1.8 1.8 0 0 1-.7 2.4l-8.2 4.6a1.8 1.8 0 0 1-2.4-.7L7.8 11.6a1.8 1.8 0 0 1 .7-2.4z"/><path d="M14.4 13.2l1.6 2.6M16 15.8v2.4h5.5"/><path d="M6 12l2.2 3.8-2.8 3.3L2 12.6"/></svg>',
+    lockscreen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.3A8.5 8.5 0 1 1 9.7 3.5a6.7 6.7 0 0 0 10.8 10.8z"/></svg>'
+  };
+
+  /**
+   * The destinations, in a FIXED order that never depends on the response. Only those in
+   * `panel.available` are drawn — a feature switched off in Rusty's settings is not a place you
+   * can go, so offering it (even greyed) would just be a button that always refuses.
+   *
+   * `full` is not decoration: `labelFor()` and every segment's aria-label read it, so an entry
+   * without one renders "undefined" in the status line.
+   */
+  var PANELS = [
+    { id: "spotify", label: "Spotify", full: "Spotify" },
+    { id: "home_assistant", label: "Home", full: "Home Assistant" },
+    { id: "dlna", label: "DLNA", full: "DLNA" },
+    { id: "camera", label: "Camera", full: "Camera" },
+    { id: "lockscreen", label: "Lock", full: "Lock screen" }
+  ];
+
+  var THEME_LABELS = {
+    clock: "Clock",
+    oled: "OLED",
+    canvas: "Canvas",
+    slideshow: "Slideshow"
+  };
+
+  /**
+   * How long a request may stay unconfirmed before the control gives up and offers a retry, and
+   * how fast to poll while one is outstanding. Shared by the segmented switch and the foreground
+   * switch: both command something the device applies asynchronously and can fail to apply
+   * silently, so both wait for `/api/state` to agree rather than trusting their own POST.
+   */
+  var PENDING_TIMEOUT_MS = 8000;
+  var PENDING_POLL_MS = 1200;
+
+  var state = null;
+  var savedFilters = { albumIds: [], personIds: [], tagIds: [] };
+  var filterResults = { albums: null, people: null, tags: null };
+
+  /** The panel requested but not yet reported back by /api/state, and when it was asked for. */
+  var pendingPanel = null;
+  var pendingSince = 0;
+
+  /** The foreground state requested but not yet confirmed (`true`/`false`), or null when nothing
+   *  is in flight. */
+  var pendingForeground = null;
+  var foregroundSince = 0;
+
+  /** The camera-share switch position requested but not yet confirmed (`true`/`false`), or null.
+   *  Confirmation is slower than the other two: turning on may bring Rusty to the front AND open
+   *  the camera, so it gets its own, longer timeout. */
+  var pendingShare = null;
+  var shareSince = 0;
+  var SHARE_TIMEOUT_MS = 20000;
+
+  /** One timer for every pending control; runs while any is outstanding. */
+  var fastPollTimer = null;
+
+  var el = {};
+
+  function cacheElements() {
+    [
+      "dev-name", "dev-version", "dev-state", "led", "eq",
+      "source-card", "segmented", "seg-thumb", "source-status", "source-note", "source-error",
+      "foreground-switch", "foreground-note",
+      "screen-card", "screen-availability-note", "screen-status-label", "screen-pwr",
+      "bright-fader", "bright-range", "bright-val", "bright-fill", "screen-mode-hint", "screen-error",
+      "volume-card", "vol-fader", "vol-range", "vol-val", "vol-fill", "volume-error",
+      "announce-text", "announce-send", "announce-status", "announce-error",
+      "voice-line", "announce-voices",
+      "lockscreen-strip", "theme-chips", "lockscreen-error",
+      "dashboard-strip", "dashboard-chips", "dashboard-error",
+      "albums-list", "albums-error", "people-list", "people-error", "tags-list", "tags-error",
+      "filters-save", "filters-status", "filters-summary",
+      "update-status", "update-notes", "update-error", "update-button", "update-summary",
+      "update-progress", "update-progress-bar", "update-card", "update-strip", "update-strip-text",
+      "update-release", "update-version", "update-meta", "update-sections", "update-notes-actions",
+      "update-details", "update-link", "update-checked", "update-check", "update-installed",
+      "camera-strip", "camera-chips", "camera-error",
+      "camshare-card", "camshare-pwr", "camshare-status", "camshare-notice", "camshare-error",
+      "camshare-lens", "camshare-chips", "camshare-url", "camshare-url-text", "camshare-copy",
+      "toast", "toast-text"
+    ].forEach(function (id) {
+      el[id] = document.getElementById(id);
+    });
+  }
+
+  // ---- toast: transient confirmations + sticky unreachable-device state ----
+
+  var toastTimer = null;
+
+  /** Transient confirmation — auto-hides after ~2600 ms, UNLESS the sticky unreachable state is
+   *  showing, in which case it must not steal or shorten that banner. */
+  function toast(message) {
+    if (el.toast.classList.contains("stuck")) return;
+    clearTimeout(toastTimer);
+    el["toast-text"].textContent = message;
+    el.toast.classList.add("show");
+    toastTimer = setTimeout(function () {
+      el.toast.classList.remove("show");
+    }, 2600);
+  }
+
+  /** Shown on a poll failure; stays up until the next successful poll. Never cleared by the
+   *  transient timer above. */
+  function showUnreachable(message) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    el["toast-text"].textContent = message;
+    el.toast.classList.add("show", "stuck");
+  }
+
+  function hideUnreachable() {
+    if (!el.toast.classList.contains("stuck")) return;
+    el.toast.classList.remove("stuck", "show");
+    el["toast-text"].textContent = "";
+  }
+
+  function setNotice(node, message) {
+    if (message) {
+      node.textContent = message;
+      node.hidden = false;
+    } else {
+      node.hidden = true;
+      node.textContent = "";
+    }
+  }
+
+  /**
+   * Assigns a slider's value from a poll WITHOUT yanking the thumb out from under a user who is
+   * mid-drag. A range input only fires "change" when the drag ends, so between the first touch
+   * and the release the 5s poll would otherwise keep overwriting `.value` with the device's
+   * (still old) number and the thumb would snap back under the finger, several times per drag.
+   */
+  function setSliderValue(node, value) {
+    if (node === document.activeElement || node.dataset.dragging === "1") return;
+    node.value = String(value);
+  }
+
+  /** Paints a fader's fill + readout to match its range input's current value. */
+  function paintFader(input, fill, val) {
+    var min = Number(input.min);
+    var max = Number(input.max);
+    var value = Number(input.value);
+    var pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+    fill.style.width = pct + "%";
+    val.textContent = String(value);
+  }
+
+  function paintBrightness() {
+    paintFader(el["bright-range"], el["bright-fill"], el["bright-val"]);
+  }
+
+  function paintVolume() {
+    paintFader(el["vol-range"], el["vol-fill"], el["vol-val"]);
+  }
+
+  /** Marks a fader as being dragged for as long as a pointer is down on it (see
+   *  [setSliderValue]), and lifts the readout via `.dragging` on the wrapper. */
+  function wireFaderDrag(input, fader) {
+    input.addEventListener("pointerdown", function () {
+      input.dataset.dragging = "1";
+      fader.classList.add("dragging");
+    });
+    ["pointerup", "pointercancel", "blur"].forEach(function (type) {
+      input.addEventListener(type, function () {
+        input.dataset.dragging = "0";
+        fader.classList.remove("dragging");
+      });
+    });
+  }
+
+  // ---- password gate ----
+
+  /** localStorage may throw (private browsing); a page that can't remember the password still
+   *  works -- the overlay just asks again next visit. */
+  var PASSWORD_KEY = "rusty-control-password";
+
+  function storedPassword() {
+    try { return window.localStorage.getItem(PASSWORD_KEY) || null; } catch (e) { return null; }
+  }
+
+  function storePassword(value) {
+    try { window.localStorage.setItem(PASSWORD_KEY, value); } catch (e) { /* forgetful is fine */ }
+  }
+
+  /** Raised once per page life; subsequent 401s (every poll tick) keep the same overlay. */
+  var loginShown = false;
+
+  function showLogin() {
+    var overlay = document.getElementById("login-overlay");
+    var error = document.getElementById("login-error");
+    if (loginShown) return;
+    loginShown = true;
+    // A stored password that still 401s was changed on the device; say so instead of
+    // presenting a silent empty field over a page that used to work.
+    if (storedPassword() !== null) {
+      error.textContent = "The password was refused — it may have been changed on the device.";
+      error.hidden = false;
+    }
+    overlay.hidden = false;
+    document.getElementById("login-password").focus();
+  }
+
+  function setupLogin() {
+    document.getElementById("login-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var value = document.getElementById("login-password").value.trim();
+      if (!value) return;
+      storePassword(value);
+      // Reload rather than patch state: every card re-runs its initial load with the
+      // credential attached, and any sticky error banners start over clean.
+      window.location.reload();
+    });
+  }
+
+  /** GET/POST/PUT helper. Rejects with an Error carrying `.status` on non-2xx. Never appends a
+   *  query string -- the device's router matches the raw request target exactly. Attaches the
+   *  stored password (Authorization: Bearer) to every call; a 401 raises the login overlay. */
+  function apiFetch(path, options) {
+    var password = storedPassword();
+    if (password !== null) {
+      options = options || {};
+      var headers = {};
+      var key;
+      for (key in (options.headers || {})) headers[key] = options.headers[key];
+      headers["Authorization"] = "Bearer " + password;
+      options.headers = headers;
+    }
+    return fetch(path, options).then(function (res) {
+      return res
+        .json()
+        .catch(function () {
+          return null;
+        })
+        .then(function (data) {
+          if (!res.ok) {
+            var message = (data && data.error) || ("HTTP " + res.status);
+            var err = new Error(message);
+            err.status = res.status;
+            // Machine-readable refusal, where the device sends one (camera share's two 409s).
+            err.reason = (data && data.reason) || null;
+            if (res.status === 401) showLogin();
+            throw err;
+          }
+          return data;
+        });
+    });
+  }
+
+  function getJSON(path) {
+    return apiFetch(path);
+  }
+
+  function writeJSON(path, method, body) {
+    return apiFetch(path, {
+      method: method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  }
+
+  // ---- rendering ----
+
+  function labelFor(id) {
+    for (var i = 0; i < PANELS.length; i++) {
+      if (PANELS[i].id === id) return PANELS[i].full;
+    }
+    return id;
+  }
+
+  /** Paints the status dock: device identity, activity line, LED and level meter. */
+  function renderDevice(data) {
+    var device = data.device;
+    el["dev-name"].textContent = device.name;
+    el["dev-version"].textContent = "v" + device.version;
+
+    var playing = !!(data.playing && (data.playing.spotify || data.playing.dlna));
+    el["led"].classList.toggle("idle", !playing);
+    el["eq"].classList.toggle("playing", playing);
+
+    var stateText;
+    if (data.playing && data.playing.spotify) {
+      stateText = "Playing on Spotify";
+    } else if (data.playing && data.playing.dlna) {
+      stateText = "Playing via DLNA";
+    } else if (data.panel && data.panel.active) {
+      stateText = "Showing " + labelFor(data.panel.active);
+    } else {
+      stateText = "Idle";
+    }
+    el["dev-state"].textContent = stateText;
+  }
+
+  // ---- source: segmented switch ----
+
+  /**
+   * The segment row currently drawn, as a comma-joined key. Rebuilt only when the set of
+   * available panels actually changes — rebuilding on every 5s poll would drop D-pad focus out of
+   * the row mid-press and restart the pending segment's animation.
+   */
+  var segKey = null;
+  var lastSegTarget = null;
+  var lastSegPending = false;
+
+  /**
+   * The source the USER has selected, which is the pending one while a switch is in flight.
+   *
+   * Deliberately not `panel.active`: the segmented thumb already slides optimistically on tap, so
+   * anything that reveals itself with a segment has to follow on the same beat or it would lag a
+   * poll (up to REFRESH_INTERVAL_MS) behind the switch that summoned it.
+   */
+  function selectedPanel() {
+    if (pendingPanel) return pendingPanel;
+    return state && state.panel ? state.panel.active : null;
+  }
+
+  function segButtons() {
+    return Array.prototype.slice.call(el.segmented.querySelectorAll("button"));
+  }
+
+  function buildSegmented(available) {
+    var wanted = PANELS.filter(function (p) {
+      return available.indexOf(p.id) !== -1;
+    });
+    var key = wanted.map(function (p) { return p.id; }).join(",");
+    if (key === segKey) return;
+    segKey = key;
+
+    segButtons().forEach(function (b) { b.remove(); });
+
+    wanted.forEach(function (panel) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-id", panel.id);
+      button.setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-label", panel.full);
+
+      var icon = document.createElement("span");
+      icon.className = "ico";
+      icon.innerHTML = ICONS[panel.id] || "";
+      button.appendChild(icon);
+      button.appendChild(document.createTextNode(panel.label));
+
+      button.addEventListener("click", function () {
+        onSelectPanel(panel.id);
+      });
+      el.segmented.appendChild(button);
+    });
+  }
+
+  /** Slides the thumb under the button for `id`, sized/positioned from its own box — a rebuild
+   *  must call this afresh, and so must a window resize. */
+  function moveThumbToId(id, pending) {
+    var buttons = segButtons();
+    var idx = -1;
+    buttons.forEach(function (b, i) {
+      if (b.getAttribute("data-id") === id) idx = i;
+    });
+    if (idx === -1) return;
+    var btn = buttons[idx];
+    el["seg-thumb"].style.width = btn.offsetWidth + "px";
+    el["seg-thumb"].style.transform = "translateX(" + (btn.offsetLeft - 4) + "px)";
+    el["seg-thumb"].classList.toggle("pending", !!pending);
+  }
+
+  window.addEventListener("resize", function () {
+    if (lastSegTarget) moveThumbToId(lastSegTarget, lastSegPending);
+  });
+
+  /**
+   * Paints the segmented source switch from a snapshot.
+   *
+   * `panel.active === null` means no app window is attached, so nothing can take a switch: the
+   * whole row goes inert and the note explains why, rather than leaving four live-looking buttons
+   * over a device that will answer 409.
+   */
+  function renderPanel(panel) {
+    var active = panel && panel.active ? panel.active : null;
+    var available = (panel && panel.available) || [];
+    var attached = active !== null;
+
+    // Resolve any in-flight request against what the device now reports.
+    if (pendingPanel) {
+      if (active === pendingPanel) {
+        clearPending();
+      } else if (Date.now() - pendingSince > PENDING_TIMEOUT_MS) {
+        var name = labelFor(pendingPanel);
+        clearPending();
+        setNotice(el["source-error"], "Rusty didn't switch to " + name + ". Tap to try again.");
+      }
+    }
+
+    buildSegmented(available);
+    el.segmented.classList.toggle("inert", !attached);
+    el["source-note"].hidden = attached;
+
+    var targetId = pendingPanel || active;
+    segButtons().forEach(function (b) {
+      var isOn = !pendingPanel && attached && b.getAttribute("data-id") === active;
+      b.setAttribute("aria-pressed", String(isOn));
+      // The only reason a drawn segment can't be pressed: nothing is attached to take the switch.
+      b.disabled = !attached;
+    });
+
+    lastSegTarget = targetId;
+    lastSegPending = pendingPanel !== null;
+    if (targetId) moveThumbToId(targetId, lastSegPending);
+
+    var sourceStatusText = pendingPanel ?
+      (attached ? labelFor(active) + " → " : "") + labelFor(pendingPanel) + " · sending" :
+      attached ? labelFor(active) : "—";
+    if (el["source-status"].textContent !== sourceStatusText) {
+      el["source-status"].textContent = sourceStatusText;
+    }
+  }
+
+  /**
+   * Paints the foreground switch.
+   *
+   * The switch is inert in BOTH directions without the overlay grant, mirroring the device's own
+   * rule: sending Rusty away when it cannot bring itself back would strand a touchless screen
+   * with the remote page — the thing that just did it — as the only way home.
+   */
+  function renderApp(app) {
+    var foreground = !!(app && app.foreground);
+    var canMove = !!(app && app.canBringForward);
+
+    if (pendingForeground !== null) {
+      if (foreground === pendingForeground) {
+        clearForegroundPending();
+      } else if (Date.now() - foregroundSince > PENDING_TIMEOUT_MS) {
+        var wanted = pendingForeground;
+        clearForegroundPending();
+        setNotice(el["source-error"], wanted ?
+          "Rusty didn't come to the front. Some devices block that — try again, or wake it on the device." :
+          "Rusty didn't move out of the way. Try again.");
+      }
+    }
+
+    var sw = el["foreground-switch"];
+    sw.setAttribute("aria-checked", String(foreground));
+    sw.classList.toggle("pending", pendingForeground !== null);
+    sw.disabled = !canMove;
+    el["foreground-note"].hidden = canMove;
+  }
+
+  function renderLockscreen(panel) {
+    var lockscreen = (panel && panel.lockscreen) || null;
+    var themes = (lockscreen && lockscreen.themes) || [];
+    // `hidden` on the strip needs the [hidden] rule at the top of this file to beat the
+    // element's own `display`, same as the cards. Shown only under the Lock source, like every
+    // strip here — see the .context-strip comment.
+    var show = selectedPanel() === "lockscreen" && themes.length > 0;
+    el["lockscreen-strip"].hidden = !show;
+    if (!show) return;
+
+    var current = lockscreen.theme;
+    el["theme-chips"].innerHTML = "";
+    themes.forEach(function (theme) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.setAttribute("data-theme", theme);
+      chip.setAttribute("aria-pressed", String(theme === current));
+      chip.textContent = THEME_LABELS[theme] || theme;
+      chip.addEventListener("click", function () {
+        onSelectTheme(theme);
+      });
+      el["theme-chips"].appendChild(chip);
+    });
+  }
+
+  function renderScreen(screen) {
+    // `available` is a single flag — "is a visible window attached?" — but the two controls on
+    // this card do not share that constraint. Turning the screen on or off is an overlay plus
+    // FLAG_KEEP_SCREEN_ON, which only a VISIBLE window can hold, so that half genuinely waits for
+    // the app to come back. Brightness in system mode is a Settings.System write: it moves the
+    // device's panel with Rusty in the background, so it keeps working while unattached.
+    setNotice(el["screen-availability-note"], screen.available ? null : screen.writable ?
+      "Rusty isn't on screen right now — brightness still applies to the device, but turning the " +
+      "screen on or off waits until the app is active." :
+      "No screen is currently attached to the app right now — commands are saved and will apply " +
+      "as soon as the app is active.");
+
+    var screenStatusText = screen.on ? "Screen is on" : "Screen is off";
+    if (el["screen-status-label"].textContent !== screenStatusText) {
+      el["screen-status-label"].textContent = screenStatusText;
+    }
+    el["screen-pwr"].setAttribute("aria-pressed", String(screen.on));
+    el["screen-pwr"].setAttribute("aria-label", screen.on ? "Turn screen off" : "Turn screen on");
+
+    setSliderValue(el["bright-range"], screen.brightness);
+    var brightnessOff = !screen.on || !screen.writable; // visual only
+    el["bright-fader"].classList.toggle("off", brightnessOff);
+    el["bright-range"].disabled = !screen.on; // matches pre-redesign behavior
+    paintBrightness();
+
+    setNotice(el["screen-mode-hint"], screen.mode === "window" ?
+      "System brightness permission not granted — controlling app window only." : null);
+  }
+
+  function renderVolume(volume) {
+    el["volume-card"].hidden = !!volume.fixed;
+    // Widens the Screen card to the whole row once there is no Volume card to pair with.
+    document.body.classList.toggle("no-volume", !!volume.fixed);
+    if (!volume.fixed) {
+      setSliderValue(el["vol-range"], volume.value);
+      paintVolume();
+    }
+  }
+
+  function renderState(data) {
+    state = data;
+    renderDevice(data);
+    renderPanel(data.panel);
+    renderApp(data.app);
+    renderLockscreen(data.panel);
+    renderDashboardStrip();
+    // Repainted from the same snapshot: the Grid chip's pressed state is a function of
+    // panel.active, so it must settle on the state poll, not only on the camera poll.
+    renderCameraStrip();
+    renderScreen(data.screen);
+    renderVolume(data.volume);
+    renderCameraShare(data.cameraShare);
+  }
+
+  // ---- camera share card ----
+
+  var LENS_LABELS = { front: "Front", back: "Back" };
+
+  /**
+   * Paints the card from the `cameraShare` block. The switch follows the same rule as the
+   * foreground switch: it stays "pending" until a poll reports the position it asked for, so a
+   * start the device silently dropped never looks like it worked. A start that ends in
+   * `unavailable` is a resolved request too — the reason is on screen, nothing more will come.
+   */
+  function renderCameraShare(cs) {
+    var supported = !!(cs && cs.supported);
+    el["camshare-card"].hidden = !supported;
+    if (!supported) return;
+
+    if (pendingShare !== null) {
+      var settled = cs.enabled === pendingShare && (pendingShare === false || cs.status !== "starting");
+      if (settled || cs.status === "unavailable") {
+        clearSharePending();
+      } else if (Date.now() - shareSince > SHARE_TIMEOUT_MS) {
+        clearSharePending();
+        setNotice(el["camshare-error"], pendingShare ?
+          "The camera didn't start. Check Rusty's screen — it may be asking for camera access — and try again." :
+          "The camera share didn't stop. Try again.");
+      }
+    }
+    var pending = pendingShare !== null;
+    var shown = pending ? pendingShare : !!cs.enabled;
+
+    var pwr = el["camshare-pwr"];
+    pwr.setAttribute("aria-pressed", String(shown));
+    pwr.setAttribute("aria-label", shown ? "Turn camera share off" : "Turn camera share on");
+    pwr.disabled = pending;
+
+    // Status line: what the share is doing right now. Off says nothing; the notice speaks then.
+    var status = el["camshare-status"];
+    var text = null, tone = "";
+    if (pending && pendingShare) {
+      text = cs.appForeground ? "Starting the camera\u2026" : "Bringing Rusty to the front and starting the camera\u2026";
+      tone = "pending";
+    } else if (pending) {
+      text = "Stopping\u2026";
+      tone = "pending";
+    } else if (cs.status === "starting") {
+      text = "Starting the camera\u2026";
+      tone = "pending";
+    } else if (cs.status === "ready") {
+      text = "Ready for viewers";
+    } else if (cs.status === "streaming") {
+      text = "Sharing to " + cs.viewers + (cs.viewers === 1 ? " viewer" : " viewers") +
+        (cs.detail ? " \u00b7 " + cs.detail : "");
+    } else if (cs.status === "unavailable") {
+      text = "Camera unavailable \u2014 " + (cs.detail || "unknown reason");
+      tone = "pending";
+    }
+    setNotice(status, text);
+    status.classList.toggle("pending", tone === "pending");
+
+    // The window rule, said before the tap rather than after a refusal.
+    var notice = null;
+    if (cs.status === "unavailable" && /permission/i.test(cs.detail || "")) {
+      notice = "Camera access was never granted on the device: turn the share on once in Rusty's Cameras settings first.";
+    } else if (!cs.enabled && !pending && !cs.appForeground) {
+      notice = "Off. Rusty has to be on screen to start its camera \u2014 turning this on brings Rusty to the front on the device.";
+    }
+    setNotice(el["camshare-notice"], notice);
+
+    // Lens chips, only where there is a choice.
+    var lenses = ["front", "back"];
+    el["camshare-lens"].hidden = !(cs.lenses >= 2);
+    if (cs.lenses >= 2) {
+      el["camshare-chips"].innerHTML = "";
+      lenses.forEach(function (lens) {
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip";
+        chip.setAttribute("aria-pressed", String(lens === cs.lens));
+        chip.textContent = LENS_LABELS[lens];
+        chip.addEventListener("click", function () {
+          onSelectLens(lens);
+        });
+        el["camshare-chips"].appendChild(chip);
+      });
+    }
+
+    el["camshare-url"].hidden = !cs.url;
+    if (cs.url) el["camshare-url-text"].textContent = cs.url;
+  }
+
+  function onToggleShare() {
+    var cs = state && state.cameraShare;
+    if (!cs || !cs.supported || pendingShare !== null) return;
+    var want = !cs.enabled;
+    setNotice(el["camshare-error"], null);
+    pendingShare = want;
+    shareSince = Date.now();
+    startFastPoll();
+    renderCameraShare(cs);
+
+    writeJSON("/api/camera/share", "POST", { on: want })
+      .catch(function (err) {
+        clearSharePending();
+        // The two 409s already carry their own sentence; other failures get the raw message.
+        // (err.reason is "needs_foreground" or "permission_needed" for those.)
+        setNotice(el["camshare-error"], err.message);
+      })
+      .then(function () {
+        return refresh();
+      });
+  }
+
+  function onSelectLens(lens) {
+    var cs = state && state.cameraShare;
+    if (!cs || cs.lens === lens) return;
+    setNotice(el["camshare-error"], null);
+    // A preference write on the device, applied before it answers (a live camera restarts by
+    // itself), so like the lock-screen theme there is nothing to wait for.
+    writeJSON("/api/camera/share", "POST", { lens: lens })
+      .then(function () {
+        toast(LENS_LABELS[lens] + " camera selected.");
+      })
+      .catch(function (err) {
+        setNotice(el["camshare-error"], err.message);
+      })
+      .then(function () {
+        return refresh();
+      });
+  }
+
+  function onCopyShareUrl() {
+    var url = el["camshare-url-text"].textContent;
+    if (!url) return;
+    var done = function () { toast("Address copied."); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done, function () { selectShareUrl(); });
+    } else {
+      selectShareUrl();
+    }
+  }
+
+  /** No clipboard (plain-http pages on some browsers): select the text so a long-press copies. */
+  function selectShareUrl() {
+    var range = document.createRange();
+    range.selectNodeContents(el["camshare-url-text"]);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    toast("Long-press the address to copy it.");
+  }
+
+  // ---- state polling ----
+
+  function refresh() {
+    return getJSON("/api/state")
+      .then(function (data) {
+        renderState(data);
+        hideUnreachable();
+      })
+      .catch(function (err) {
+        // 401 is the login overlay's moment, not an unreachable device.
+        if (err.status !== 401) showUnreachable("Unable to reach the device: " + err.message);
+      });
+  }
+
+  // ---- source card ----
+
+  /** Polls faster than the 5s baseline while anything is unconfirmed, so a control that did land
+   *  settles promptly instead of at the next lazy tick. */
+  function startFastPoll() {
+    if (fastPollTimer !== null) return;
+    fastPollTimer = setInterval(refresh, PENDING_POLL_MS);
+  }
+
+  /** Stops the fast poll only once BOTH pending controls have resolved — otherwise clearing one
+   *  would slow the other back down to 5s mid-flight. */
+  function stopFastPollIfIdle() {
+    if (pendingPanel !== null || pendingForeground !== null || pendingShare !== null) return;
+    if (fastPollTimer === null) return;
+    clearInterval(fastPollTimer);
+    fastPollTimer = null;
+  }
+
+  function clearPending() {
+    pendingPanel = null;
+    pendingSince = 0;
+    stopFastPollIfIdle();
+  }
+
+  function clearForegroundPending() {
+    pendingForeground = null;
+    foregroundSince = 0;
+    stopFastPollIfIdle();
+  }
+
+  function clearSharePending() {
+    pendingShare = null;
+    shareSince = 0;
+    stopFastPollIfIdle();
+  }
+
+  function onSelectPanel(id) {
+    if (!state || !state.panel || state.panel.active === id) return;
+    setNotice(el["source-error"], null);
+    pendingPanel = id;
+    pendingSince = Date.now();
+    startFastPoll();
+    renderPanel(state.panel);
+    // Follows the thumb: each strip belongs to its segment, so it appears (or leaves) on the tap
+    // rather than waiting for the device to confirm the switch.
+    renderLockscreen(state.panel);
+    renderDashboardStrip();
+    renderCameraStrip();
+
+    writeJSON("/api/panel", "POST", { id: id })
+      .catch(function (err) {
+        clearPending();
+        setNotice(el["source-error"], err.message);
+      })
+      .then(function () {
+        // The response reports the pre-switch snapshot by design, so this refresh is only the
+        // first of the fast polls — the segment settles when the device actually reports the
+        // change.
+        return refresh();
+      });
+  }
+
+  function onToggleForeground() {
+    if (!state || !state.app || !state.app.canBringForward) return;
+    var want = !state.app.foreground;
+    setNotice(el["source-error"], null);
+    pendingForeground = want;
+    foregroundSince = Date.now();
+    startFastPoll();
+    renderApp(state.app);
+
+    writeJSON("/api/foreground", "POST", { on: want })
+      .catch(function (err) {
+        clearForegroundPending();
+        setNotice(el["source-error"], err.message);
+      })
+      .then(function () {
+        return refresh();
+      });
+  }
+
+  function onSelectTheme(theme) {
+    setNotice(el["lockscreen-error"], null);
+    // A theme is a preference write on the device, applied before it answers, so unlike a panel
+    // switch there is nothing to wait for — no pending state, just re-read and repaint.
+    writeJSON("/api/lockscreen", "POST", { theme: theme })
+      .then(function () {
+        toast("Lock screen theme set.");
+      })
+      .catch(function (err) {
+        setNotice(el["lockscreen-error"], err.message);
+      })
+      .then(function () {
+        return refresh();
+      });
+  }
+
+  // ---- Home Assistant dashboard strip ----
+
+  /** Identity+order key of the dashboard chips in the DOM; rebuilt only when it changes, so a poll
+   *  never drops keyboard focus out of the strip (the camera strip's rule). */
+  var dashboardStripKey = null;
+
+  /** The dashboard tapped but not yet reported by `panel.homeAssistant.active`, and when. Lets the
+   *  chip light on the tap instead of a poll later; dropped once the device agrees or it times out. */
+  var pendingDashboard = null;
+  var dashboardSince = 0;
+
+  function dashboardChipEls() {
+    return Array.prototype.slice.call(el["dashboard-chips"].querySelectorAll(".chip"));
+  }
+
+  /**
+   * The dashboards on the device's own chip bar (`panel.homeAssistant`), under the Home source.
+   * Like the bar itself it needs two or more to be worth showing — with one there is nothing to
+   * pick.
+   */
+  function renderDashboardStrip() {
+    var panel = state && state.panel ? state.panel : null;
+    var ha = (panel && panel.homeAssistant) || null;
+    var list = (ha && ha.dashboards) || [];
+    var available = (panel && panel.available) || [];
+
+    var show = selectedPanel() === "home_assistant" &&
+      available.indexOf("home_assistant") !== -1 &&
+      list.length >= 2;
+    el["dashboard-strip"].hidden = !show;
+    if (!show) return;
+
+    var key = list.map(function (d) { return d.path + ":" + d.title; }).join(",");
+    if (key !== dashboardStripKey) {
+      dashboardStripKey = key;
+      el["dashboard-chips"].innerHTML = "";
+      list.forEach(function (d) {
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip";
+        chip.setAttribute("data-path", d.path);
+        chip.setAttribute("aria-pressed", "false");
+        chip.textContent = d.title;
+        chip.addEventListener("click", function () { onSelectDashboard(d.path); });
+        el["dashboard-chips"].appendChild(chip);
+      });
+    }
+
+    var active = ha.active;
+    if (pendingDashboard !== null &&
+        (active === pendingDashboard || Date.now() - dashboardSince > PENDING_TIMEOUT_MS)) {
+      pendingDashboard = null;
+    }
+    var lit = pendingDashboard !== null ? pendingDashboard : active;
+    // Same reason a camera chip can't be pressed: no window is attached to take the switch.
+    var attached = panel.active !== null;
+    dashboardChipEls().forEach(function (chip) {
+      chip.setAttribute("aria-pressed", String(chip.getAttribute("data-path") === lit));
+      chip.disabled = !attached;
+    });
+  }
+
+  function onSelectDashboard(path) {
+    setNotice(el["dashboard-error"], null);
+    pendingDashboard = path;
+    dashboardSince = Date.now();
+    renderDashboardStrip();
+    writeJSON("/api/home_assistant/dashboard", "POST", { path: path })
+      .then(function () {
+        toast("Showing on device.");
+      })
+      .catch(function (err) {
+        pendingDashboard = null;
+        setNotice(el["dashboard-error"], err.message);
+      })
+      .then(function () {
+        return refresh();
+      });
+  }
+
+  // ---- screen card ----
+
+  function sendScreen(partial) {
+    var body = Object.assign({ on: state ? state.screen.on : true }, partial);
+    el["screen-pwr"].disabled = true;
+    el["bright-range"].disabled = true;
+    setNotice(el["screen-error"], null);
+    return writeJSON("/api/screen", "POST", body)
+      .catch(function (err) {
+        setNotice(el["screen-error"], err.message);
+      })
+      .then(function () {
+        el["screen-pwr"].disabled = false;
+        el["bright-range"].disabled = false;
+        return refresh();
+      });
+  }
+
+  function onToggleScreen() {
+    sendScreen({ on: !(state && state.screen.on) });
+  }
+
+  function onBrightnessChange() {
+    sendScreen({ brightness: Number(el["bright-range"].value) });
+  }
+
+  // ---- volume card ----
+
+  function onVolumeChange() {
+    setNotice(el["volume-error"], null);
+    el["vol-range"].disabled = true;
+    writeJSON("/api/volume", "POST", { value: Number(el["vol-range"].value) })
+      .catch(function (err) {
+        setNotice(el["volume-error"], err.message);
+      })
+      .then(function () {
+        el["vol-range"].disabled = false;
+        return refresh();
+      });
+  }
+
+  // ---- filters card ----
+
+  function fetchList(kind) {
+    return getJSON("/api/immich/" + kind)
+      .then(function (items) {
+        filterResults[kind] = { ok: true, items: items };
+      })
+      .catch(function (err) {
+        var message = err.status === 404 ?
+          "Immich is not configured on this device." :
+          "Could not load " + kind + " (" + (err.message || ("HTTP " + err.status)) + ").";
+        filterResults[kind] = { ok: false, message: message };
+      });
+  }
+
+  function savedIdsFor(kind) {
+    if (kind === "albums") return savedFilters.albumIds;
+    if (kind === "people") return savedFilters.personIds;
+    return savedFilters.tagIds;
+  }
+
+  /** Keeps the collapsed Service row honest about what is inside it. */
+  function renderFiltersSummary() {
+    var parts = [];
+    function add(count, singular, plural) {
+      if (count > 0) parts.push(count + " " + (count === 1 ? singular : plural));
+    }
+    add(savedFilters.albumIds.length, "album", "albums");
+    add(savedFilters.personIds.length, "person", "people");
+    add(savedFilters.tagIds.length, "tag", "tags");
+    el["filters-summary"].textContent = parts.length ? parts.join(", ") : "Everything";
+  }
+
+  function renderFilterGroup(kind) {
+    var listEl = el[kind + "-list"];
+    var errorEl = el[kind + "-error"];
+    var result = filterResults[kind];
+    var saved = savedIdsFor(kind);
+
+    var known = [];
+    var byId = {};
+    if (result && result.ok) {
+      setNotice(errorEl, null);
+      result.items.forEach(function (item) {
+        known.push(item.id);
+        byId[item.id] = item.name;
+      });
+    } else if (result && !result.ok) {
+      setNotice(errorEl, result.message);
+    } else {
+      setNotice(errorEl, null);
+    }
+
+    var seen = {};
+    var ids = [];
+    known.forEach(function (id) {
+      ids.push(id);
+      seen[id] = true;
+    });
+    saved.forEach(function (id) {
+      if (!seen[id]) {
+        ids.push(id);
+        seen[id] = true;
+      }
+    });
+
+    listEl.innerHTML = "";
+    if (ids.length === 0) {
+      var empty = document.createElement("p");
+      empty.className = "filter-empty";
+      empty.textContent = "Nothing available.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    ids.forEach(function (id) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.setAttribute("data-kind", kind);
+      chip.setAttribute("data-id", id);
+      var pressed = saved.indexOf(id) !== -1;
+      chip.setAttribute("aria-pressed", String(pressed));
+      chip.textContent = byId[id] || id;
+      chip.addEventListener("click", function () {
+        chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
+      });
+      listEl.appendChild(chip);
+    });
+  }
+
+  function renderAllFilterGroups() {
+    renderFilterGroup("albums");
+    renderFilterGroup("people");
+    renderFilterGroup("tags");
+    renderFiltersSummary();
+  }
+
+  /**
+   * Loads saved filter IDs + the three Immich lists, then renders the chip groups.
+   *
+   * `#filters-save` ships `disabled` in the markup and MUST stay disabled until this settles:
+   * `checkedIds()` reads whatever is currently in the DOM, and until `renderAllFilterGroups()`
+   * has populated the three chip containers, that DOM is empty. A Save click landing in that
+   * window would PUT `{albumIds:[],personIds:[],tagIds:[]}` and, on success, overwrite
+   * `savedFilters` with it — silently wiping every previously saved filter. Re-enabling only
+   * happens in the `.then`/`.catch` pair below, on every exit path (including an unexpected
+   * failure), so Save is never left permanently disabled either -- it must still work after a
+   * 404/502 on all three Immich lists, using just the saved-ID fallback entries.
+   */
+  function loadFilters() {
+    setNotice(el["filters-status"], "Loading filters…");
+    return getJSON("/api/slideshow/filters")
+      .then(function (data) {
+        savedFilters = {
+          albumIds: data.albumIds || [],
+          personIds: data.personIds || [],
+          tagIds: data.tagIds || []
+        };
+      })
+      .catch(function () {
+        savedFilters = { albumIds: [], personIds: [], tagIds: [] };
+      })
+      .then(function () {
+        return Promise.all([
+          fetchList("albums"),
+          fetchList("people"),
+          fetchList("tags")
+        ]);
+      })
+      .then(renderAllFilterGroups)
+      .then(function () {
+        setNotice(el["filters-status"], null);
+        el["filters-save"].disabled = false;
+      })
+      .catch(function () {
+        // Unexpected failure (e.g. a render bug) must not leave Save stuck disabled forever.
+        setNotice(el["filters-status"], null);
+        el["filters-save"].disabled = false;
+      });
+  }
+
+  function checkedIds(kind) {
+    var chips = el[kind + "-list"].querySelectorAll('.chip[aria-pressed="true"]');
+    var ids = [];
+    chips.forEach(function (chip) {
+      ids.push(chip.getAttribute("data-id"));
+    });
+    return ids;
+  }
+
+  function onSaveFilters() {
+    var body = {
+      albumIds: checkedIds("albums"),
+      personIds: checkedIds("people"),
+      tagIds: checkedIds("tags")
+    };
+    el["filters-save"].disabled = true;
+    setNotice(el["filters-status"], "Saving…");
+    writeJSON("/api/slideshow/filters", "PUT", body)
+      .then(function () {
+        savedFilters = body;
+        renderFiltersSummary();
+        setNotice(el["filters-status"], "Saved.");
+        toast("Slideshow filters saved.");
+      })
+      .catch(function (err) {
+        setNotice(el["filters-status"], "Save failed: " + err.message);
+      })
+      .then(function () {
+        el["filters-save"].disabled = false;
+        return refresh();
+      });
+  }
+
+  // ---- update check / install ----
+
+  // Fast poll renders download progress; slow poll watches AWAITING_CONFIRM so a user
+  // declining the on-device dialog re-enables the button here without a page reload.
+  var UPDATE_POLL_FAST_MS = 1000;
+  var UPDATE_POLL_SLOW_MS = 5000;
+
+  var updatePollTimer = null;
+  var updatePollMs = 0;
+
+  function ensureUpdatePolling(ms) {
+    if (updatePollTimer !== null && updatePollMs === ms) return;
+    stopUpdatePolling();
+    updatePollMs = ms;
+    updatePollTimer = setInterval(refreshUpdate, ms);
+  }
+
+  function stopUpdatePolling() {
+    if (updatePollTimer !== null) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+      updatePollMs = 0;
+    }
+  }
+
+  function paintUpdateProgress(progress) {
+    if (typeof progress === "number") {
+      el["update-progress"].hidden = false;
+      el["update-progress-bar"].style.width = progress + "%";
+    } else {
+      el["update-progress"].hidden = true;
+    }
+  }
+
+  function renderUpdate(data) {
+    var install = data.install || { phase: "idle" };
+
+    if (install.phase === "downloading") {
+      el["update-status"].textContent = typeof install.progress === "number"
+        ? "Downloading… " + install.progress + "%"
+        : "Downloading…";
+      setSummary("Downloading…", false);
+      el["update-button"].hidden = false;
+      el["update-button"].disabled = true;
+      paintUpdateProgress(install.progress);
+      setNotice(el["update-error"], null);
+      ensureUpdatePolling(UPDATE_POLL_FAST_MS);
+      return;
+    }
+    if (install.phase === "awaiting_confirm") {
+      el["update-status"].textContent = "Confirm the install on the device screen.";
+      setSummary("Confirm on device", false);
+      el["update-button"].hidden = false;
+      el["update-button"].disabled = true;
+      paintUpdateProgress(null);
+      setNotice(el["update-error"], null);
+      ensureUpdatePolling(UPDATE_POLL_SLOW_MS);
+      return;
+    }
+
+    stopUpdatePolling();
+    paintUpdateProgress(null);
+    setNotice(el["update-error"], install.phase === "error" ? (install.error || "Install failed.") : null);
+    paintChecked(data);
+
+    var available = data.status === "update_available" && data.latest;
+    el["update-strip"].hidden = !available;
+    el["update-summary"].classList.toggle("available", !!available);
+    if (available) {
+      var latest = data.latest;
+      el["update-status"].textContent = latest.hasApk
+        ? sizeText(latest.apkSize, "download, then confirm the install on the device.")
+        : "Update available · " + latest.version;
+      setSummary(latest.version + " available", true);
+      el["update-strip-text"].textContent = "Rusty " + latest.version + " is available";
+      paintRelease(data);
+      // Without an APK asset there is nothing the device could install — leave only the
+      // status text; the release still shows up in the app's About sheet with a link.
+      el["update-button"].hidden = !latest.hasApk;
+      el["update-button"].disabled = false;
+      el["update-button"].textContent = "Update to " + latest.version;
+    } else {
+      hideRelease();
+      el["update-button"].hidden = true;
+      if (data.status === "up_to_date") {
+        el["update-status"].textContent = "Up to date.";
+        setSummary("Up to date", false);
+      } else {
+        el["update-status"].textContent = "Couldn't check for updates.";
+        setSummary("Check failed", false);
+      }
+    }
+  }
+
+  /** "75 MB download, then …", or just the sentence's tail capitalised when the size is unknown. */
+  function sizeText(bytes, tail) {
+    if (typeof bytes === "number" && bytes > 0) {
+      return Math.max(1, Math.round(bytes / 1e6)) + " MB " + tail;
+    }
+    return tail.charAt(0).toUpperCase() + tail.slice(1);
+  }
+
+  /** The summary hint keeps a leading dot when an update is on offer; textContent would drop it. */
+  function setSummary(text, withDot) {
+    var hint = el["update-summary"];
+    hint.textContent = "";
+    if (withDot) {
+      var dot = document.createElement("span");
+      dot.className = "live-dot";
+      dot.setAttribute("aria-hidden", "true");
+      hint.appendChild(dot);
+    }
+    hint.appendChild(document.createTextNode(text));
+  }
+
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  /** "21 Sep", or "3 Dec 2025" outside this year — the device's About card wording. */
+  function dayLabel(date, now) {
+    var label = date.getDate() + " " + MONTHS[date.getMonth()];
+    return date.getFullYear() === now.getFullYear() ? label : label + " " + date.getFullYear();
+  }
+
+  /** "Checked today at 09:14" — and whether the last attempt got through. */
+  function paintChecked(data) {
+    var line = "";
+    if (typeof data.checkedAt === "number") {
+      var at = new Date(data.checkedAt);
+      var now = new Date();
+      var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      var day = at.toDateString() === now.toDateString() ? "today"
+        : at.toDateString() === yesterday.toDateString() ? "yesterday"
+        : dayLabel(at, now);
+      line = "Checked " + day + " at " + at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+    if (data.checkFailed && typeof data.checkedAt === "number") {
+      line += " · the last check couldn't reach GitHub";
+    }
+    el["update-checked"].textContent = line;
+  }
+
+  function sectionClass(name) {
+    var key = String(name || "").toLowerCase();
+    return ["added", "changed", "optimizations", "fixed"].indexOf(key) >= 0 ? key : "";
+  }
+
+  function paintRelease(data) {
+    var latest = data.latest;
+    el["update-version"].textContent = "";
+    var from = document.createElement("span");
+    from.className = "from";
+    from.textContent = data.current + " → ";
+    var to = document.createElement("span");
+    to.className = "to";
+    to.textContent = latest.version;
+    el["update-version"].appendChild(from);
+    el["update-version"].appendChild(to);
+
+    var sections = Array.isArray(latest.sections) ? latest.sections : [];
+    var meta = [];
+    if (latest.publishedAt) {
+      var published = new Date(latest.publishedAt);
+      if (!isNaN(published.getTime())) meta.push("Released " + dayLabel(published, new Date()));
+    }
+    var counts = sections.filter(function (s) { return s.name; }).map(function (s) {
+      return s.entries.length + " " + s.name.toLowerCase();
+    }).join(" · ");
+    el["update-meta"].textContent = meta.concat(counts ? [counts] : []).join("\n");
+    el["update-release"].hidden = false;
+    // The panel shows "installed → new", so the plain Installed line would only repeat it.
+    el["update-installed"].hidden = true;
+
+    var host = el["update-sections"];
+    host.textContent = "";
+    var hasDetail = false;
+    sections.forEach(function (section) {
+      var wrap = document.createElement("div");
+      wrap.className = "release-section";
+      if (section.name) {
+        var heading = document.createElement("p");
+        heading.className = "release-heading " + sectionClass(section.name);
+        heading.appendChild(document.createTextNode(section.name));
+        var count = document.createElement("span");
+        count.className = "count";
+        count.textContent = String(section.entries.length);
+        heading.appendChild(count);
+        wrap.appendChild(heading);
+      }
+      var list = document.createElement("ul");
+      section.entries.forEach(function (entry) {
+        var item = document.createElement("li");
+        var body = document.createElement("div");
+        body.className = "release-entry";
+        var title = document.createElement("span");
+        title.className = "release-title";
+        title.textContent = entry.title;
+        body.appendChild(title);
+        if (entry.detail) {
+          hasDetail = true;
+          var detail = document.createElement("span");
+          detail.className = "release-detail";
+          detail.textContent = entry.detail;
+          body.appendChild(detail);
+        }
+        item.appendChild(body);
+        list.appendChild(item);
+      });
+      wrap.appendChild(list);
+      host.appendChild(wrap);
+    });
+
+    // Sections are the device's reading of the notes; without any, show the notes as they are.
+    host.hidden = sections.length === 0;
+    el["update-notes"].hidden = sections.length > 0 || !latest.notes;
+    el["update-notes"].textContent = sections.length > 0 ? "" : (latest.notes || "");
+    el["update-details"].hidden = !hasDetail;
+    el["update-link"].href = latest.url;
+    el["update-notes-actions"].hidden = false;
+  }
+
+  function hideRelease() {
+    el["update-installed"].hidden = false;
+    el["update-release"].hidden = true;
+    el["update-sections"].hidden = true;
+    el["update-notes"].hidden = true;
+    el["update-notes-actions"].hidden = true;
+  }
+
+  function onToggleDetails() {
+    var open = el["update-sections"].classList.toggle("details");
+    el["update-details"].textContent = open ? "Hide details" : "Show details";
+    el["update-details"].setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  function onUpdateStripClick(event) {
+    event.preventDefault();
+    el["update-card"].open = true;
+    el["update-card"].scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  /** Check now: the device asks GitHub straight away instead of waiting for tomorrow's check. */
+  function onCheckClick() {
+    el["update-check"].disabled = true;
+    el["update-check"].textContent = "Checking…";
+    writeJSON("/api/update/check", "POST", {})
+      .then(renderUpdate)
+      .catch(function (err) {
+        setNotice(el["update-error"], "Couldn't check: " + err.message);
+      })
+      .then(function () {
+        el["update-check"].disabled = false;
+        el["update-check"].textContent = "Check now";
+      });
+  }
+
+  function refreshUpdate() {
+    return getJSON("/api/update")
+      .then(renderUpdate)
+      .catch(function (err) {
+        stopUpdatePolling();
+        el["update-status"].textContent = "Couldn't check for updates: " + err.message;
+        setSummary("Check failed", false);
+        el["update-button"].hidden = true;
+      });
+  }
+
+  function onUpdateClick() {
+    el["update-button"].disabled = true;
+    setNotice(el["update-error"], null);
+    el["update-status"].textContent = "Starting download…";
+    writeJSON("/api/update/install", "POST", {})
+      .catch(function (err) {
+        setNotice(el["update-error"], err.message);
+      })
+      .then(function () {
+        return refreshUpdate();
+      });
+  }
+
+  // ---- announcements ----
+
+  /**
+   * The announce route answers 202 the moment the clip is handed to the device's playback
+   * pipeline; actual playback (and any decode failure) happens asynchronously there, so the page
+   * shows a transient "playing" status rather than pretending to know the outcome — the same
+   * accepted-not-confirmed posture as the panel switch.
+   */
+  var ANNOUNCE_STATUS_CLEAR_MS = 4000;
+
+  var announceStatusTimer = null;
+
+  function announceStatus(message, sticky) {
+    if (announceStatusTimer) {
+      clearTimeout(announceStatusTimer);
+      announceStatusTimer = null;
+    }
+    if (!message) {
+      el["announce-status"].hidden = true;
+      el["announce-status"].textContent = "";
+      return;
+    }
+    el["announce-status"].textContent = message;
+    el["announce-status"].hidden = false;
+    if (!sticky) {
+      announceStatusTimer = setTimeout(function () { announceStatus(null); }, ANNOUNCE_STATUS_CLEAR_MS);
+    }
+  }
+
+  function onAnnounceSend() {
+    // The Enter-key path doesn't go through the button, so a held-down Enter (key auto-repeat)
+    // would double-send without this mirror of the button's disabled state.
+    if (el["announce-send"].disabled) return;
+    var text = el["announce-text"].value.trim();
+    if (!text) {
+      el["announce-text"].focus();
+      return;
+    }
+    setNotice(el["announce-error"], null);
+    announceStatus("Sending…", true);
+    el["announce-send"].disabled = true;
+    writeJSON("/api/announce/text", "POST", { text: text })
+      .then(function () {
+        el["announce-text"].value = "";
+        announceStatus("Speaking on the device…");
+      })
+      .catch(function (err) {
+        announceStatus(null);
+        setNotice(el["announce-error"], err.message);
+      })
+      .then(function () {
+        el["announce-send"].disabled = false;
+      });
+  }
+
+  /**
+   * The picker offers only voices already on the device (`installed`), because a voice that
+   * still needs a download belongs to the on-device settings flow, not a one-tap dropdown.
+   * Selecting persists through POST /api/tts/voice — the device's own setting, shared with
+   * the settings-panel picker and HA announcements.
+   */
+  var announceVoiceSelected = null;
+  var announceVoices = [];
+  var voicePickerOpen = false;
+
+  /** Voice labels arrive as "Name — Language, gender"; chips show the name, with the BCP-47
+   *  tag as a small suffix, and keep the full label for assistive tech via aria-label. */
+  function voiceChip(v, withChevron) {
+    var chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.setAttribute("aria-pressed", String(v.id === announceVoiceSelected));
+    var short = v.label.split(" — ")[0];
+    if (short !== v.label) chip.setAttribute("aria-label", v.label);
+    chip.appendChild(document.createTextNode(short));
+    if (v.language) {
+      var sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = v.language;
+      chip.appendChild(sub);
+    }
+    if (withChevron) {
+      var chev = document.createElement("i");
+      chev.className = "chev";
+      chip.appendChild(chev);
+    }
+    return chip;
+  }
+
+  function renderVoicePicker() {
+    var box = el["announce-voices"];
+    while (box.firstChild) box.removeChild(box.firstChild);
+    el["voice-line"].hidden = announceVoices.length === 0;
+    if (!announceVoices.length) return;
+
+    var multiple = announceVoices.length > 1;
+    if (!voicePickerOpen || !multiple) {
+      // Collapsed: one chip standing for the whole picker. With a single voice there is
+      // nothing to choose, so it renders without the chevron and stays inert.
+      var current = announceVoices[0];
+      announceVoices.forEach(function (v) {
+        if (v.id === announceVoiceSelected) current = v;
+      });
+      var chip = voiceChip(current, multiple);
+      chip.setAttribute("aria-pressed", "true");
+      chip.setAttribute("aria-expanded", "false");
+      chip.disabled = !multiple;
+      if (multiple) {
+        chip.addEventListener("click", function () {
+          voicePickerOpen = true;
+          renderVoicePicker();
+        });
+      }
+      box.appendChild(chip);
+      return;
+    }
+
+    announceVoices.forEach(function (v) {
+      var chip = voiceChip(v, false);
+      chip.addEventListener("click", function () { onVoicePick(v.id, chip); });
+      box.appendChild(chip);
+    });
+  }
+
+  function renderVoices(data) {
+    // Only voices already on the device: a voice that still needs a download belongs to the
+    // on-device settings flow, not a one-tap chip.
+    announceVoices = ((data && data.voices) || []).filter(function (v) { return v.installed; });
+    announceVoiceSelected = (data && data.selected) || null;
+    renderVoicePicker();
+  }
+
+  function loadVoices() {
+    return getJSON("/api/tts/voices")
+      .then(renderVoices)
+      .catch(function () {
+        // Announcements still speak with the device's stored voice; only the picker is out.
+        announceVoices = [];
+        renderVoicePicker();
+      });
+  }
+
+  function onVoicePick(id, chip) {
+    if (id === announceVoiceSelected) {
+      // The already-active chip just folds the row back — no write.
+      voicePickerOpen = false;
+      renderVoicePicker();
+      return;
+    }
+    setNotice(el["announce-error"], null);
+    chip.classList.add("pending");
+    var box = el["announce-voices"];
+    Array.prototype.forEach.call(box.children, function (b) { b.disabled = true; });
+    writeJSON("/api/tts/voice", "POST", { id: id })
+      .then(function (data) {
+        voicePickerOpen = false;
+        renderVoices(data);
+      })
+      .catch(function (err) {
+        // Stay expanded so the user sees the row snap back to the real selection.
+        setNotice(el["announce-error"], err.message);
+        return loadVoices();
+      });
+  }
+
+  function setupAnnounce() {
+    el["announce-send"].addEventListener("click", onAnnounceSend);
+    el["announce-text"].addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") onAnnounceSend();
+    });
+  }
+
+  // ---- cameras ----
+
+  /**
+   * The camera strip is a SELECTOR, not a viewer: it says which camera the device is showing and
+   * lets you change it. The page deliberately renders no camera imagery — the per-camera snapshot
+   * route is still published, but a frame from inside the house is a different class of secret
+   * from a control surface, and this page is reachable by anyone on the LAN.
+   *
+   * Polled on its own timer at the same cadence as `/api/state` (REFRESH_INTERVAL_MS), so a
+   * camera feature switched on or off elsewhere shows up without a reload. The two are separate
+   * responses, never one atomic snapshot — which is exactly why the Grid chip's pressed state is
+   * decided from the device's own `panel.active` and never inferred from the camera list alone.
+   */
+
+  /** Latest `GET /api/cameras`, or null when the feature is off / not loaded yet. */
+  var cameraList = null;
+
+  /** Identity+order key of the chips currently in the DOM. Rebuilt only when that actually
+   *  changes: recreating chips on every 5s poll would drop keyboard focus out of the strip
+   *  mid-press, the same discipline `buildSegmented` follows. */
+  var cameraStripKey = null;
+
+  /** The Grid chip's stand-in camera id. Contains a space, which a real id never does (ids are
+   *  `cam_` + hex), so it can never collide with one. */
+  var GRID_CHIP = " grid";
+
+  function cameraChipEls() {
+    return Array.prototype.slice.call(el["camera-chips"].querySelectorAll(".chip"));
+  }
+
+  function buildCameraChips(list) {
+    el["camera-chips"].innerHTML = "";
+
+    var gridChip = document.createElement("button");
+    gridChip.type = "button";
+    gridChip.className = "chip grid-chip";
+    gridChip.setAttribute("data-id", GRID_CHIP);
+    gridChip.setAttribute("aria-pressed", "false");
+    gridChip.textContent = "Grid";
+    gridChip.addEventListener("click", onSelectCameraGrid);
+    el["camera-chips"].appendChild(gridChip);
+
+    list.forEach(function (cam) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.setAttribute("data-id", cam.id);
+      chip.setAttribute("aria-pressed", "false");
+      chip.textContent = cam.name;
+      chip.addEventListener("click", function () { onSelectCamera(cam.id); });
+      el["camera-chips"].appendChild(chip);
+    });
+  }
+
+  /**
+   * Paints the strip from BOTH polls: the camera list (which camera is live) and `/api/state`
+   * (which panel is showing, and whether anything is attached to take a switch).
+   *
+   * The two pressed rules are deliberately asymmetric:
+   *
+   *  - A camera chip is pressed on its own `state === "live"`. That is the device reporting its
+   *    live view is open on that camera, which stays true and stays useful even while the
+   *    screensaver covers it (`panel.active` reads "lockscreen" then, but the camera really is
+   *    the thing underneath).
+   *  - The Grid chip is pressed only when the device says the CAMERA panel is active and nothing
+   *    is live. Off the camera panel every camera reports "none" by design, so a bare "nothing is
+   *    live" test would light Grid up while Spotify is playing.
+   */
+  function renderCameraStrip() {
+    var list = cameraList;
+    var panel = state && state.panel ? state.panel : null;
+    var available = (panel && panel.available) || [];
+
+    // Hidden unless Camera is the selected source AND the feature is on AND there is something
+    // to pick — see the .context-strip comment.
+    var show = selectedPanel() === "camera" &&
+      available.indexOf("camera") !== -1 &&
+      list !== null && list.length > 0;
+    el["camera-strip"].hidden = !show;
+    if (!show) return;
+
+    var key = list.map(function (cam) { return cam.id + ":" + cam.name; }).join(",");
+    if (key !== cameraStripKey) {
+      cameraStripKey = key;
+      buildCameraChips(list);
+    }
+
+    // `attached` only asks whether ANY window is there to take a switch; which panel is showing
+    // is already settled by the visibility gate above.
+    var attached = (panel ? panel.active : null) !== null;
+    var liveId = null;
+    list.forEach(function (cam) { if (cam.state === "live") liveId = cam.id; });
+
+    cameraChipEls().forEach(function (chip) {
+      var id = chip.getAttribute("data-id");
+      var isLive = id !== GRID_CHIP && id === liveId;
+      // No panel test needed: this strip is only on screen while Camera is the selected source.
+      // That is also what makes Grid the default — from the instant you tap the Camera segment,
+      // nothing is live yet, so Grid is the pressed chip while the device catches up.
+      var isGrid = id === GRID_CHIP && liveId === null;
+      chip.setAttribute("aria-pressed", String(isLive || isGrid));
+      chip.classList.toggle("live", isLive);
+      // The only reason a chip can't be pressed is the one that greys the segments above it:
+      // no window is attached to take the switch.
+      chip.disabled = !attached;
+    });
+  }
+
+  function refreshCameras() {
+    return getJSON("/api/cameras")
+      .then(function (list) {
+        cameraList = list;
+        setNotice(el["camera-error"], null);
+        renderCameraStrip();
+      })
+      .catch(function (err) {
+        if (err.status === 404) {
+          // Feature switched off: forget the list and let renderCameraStrip hide the strip.
+          cameraList = null;
+          cameraStripKey = null;
+          renderCameraStrip();
+          return;
+        }
+        if (err.status === 401) return; // login overlay already raised by apiFetch
+        setNotice(el["camera-error"], "Could not load cameras: " + err.message);
+      });
+  }
+
+  /** Both writes re-read the camera list as well as the state: the chip that should light up is
+   *  reported by `/api/cameras`, which has its own timer and would otherwise leave the strip
+   *  looking unchanged for up to a full poll after a tap. */
+  function refreshCameraSelection() {
+    return refresh().then(refreshCameras);
+  }
+
+  function onSelectCamera(id) {
+    setNotice(el["camera-error"], null);
+    writeJSON("/api/camera/view", "POST", { id: id })
+      .then(function () {
+        toast("Showing on device.");
+      })
+      .catch(function (err) {
+        setNotice(el["camera-error"], err.message);
+      })
+      .then(refreshCameraSelection);
+  }
+
+  /**
+   * "Show the camera grid" — `POST /api/camera/grid`, NOT `/api/camera/dismiss`.
+   *
+   * Dismiss undoes a summon: it restores whatever was on screen before, which from this chip
+   * would mean tapping "Grid" and landing on Spotify, and it answers 409 outright when the camera
+   * panel was reached by an ordinary panel switch with no summon to undo. The grid is a
+   * destination, so it gets a destination's endpoint.
+   */
+  function onSelectCameraGrid() {
+    setNotice(el["camera-error"], null);
+    writeJSON("/api/camera/grid", "POST", {})
+      .then(function () {
+        toast("Showing the camera grid.");
+      })
+      .catch(function (err) {
+        setNotice(el["camera-error"], err.message);
+      })
+      .then(refreshCameraSelection);
+  }
+
+  // ---- wiring ----
+
+  function init() {
+    cacheElements();
+    setupLogin();
+
+    el["foreground-switch"].addEventListener("click", onToggleForeground);
+    el["screen-pwr"].addEventListener("click", onToggleScreen);
+    el["bright-range"].addEventListener("change", onBrightnessChange);
+    el["vol-range"].addEventListener("change", onVolumeChange);
+    // "input" paints only — the write still happens on "change", so a drag sends one command
+    // at the end rather than one per pixel.
+    el["bright-range"].addEventListener("input", paintBrightness);
+    el["vol-range"].addEventListener("input", paintVolume);
+    el["filters-save"].addEventListener("click", onSaveFilters);
+    el["update-button"].addEventListener("click", onUpdateClick);
+    el["update-check"].addEventListener("click", onCheckClick);
+    el["update-details"].addEventListener("click", onToggleDetails);
+    el["update-strip"].addEventListener("click", onUpdateStripClick);
+    el["camshare-pwr"].addEventListener("click", onToggleShare);
+    el["camshare-copy"].addEventListener("click", onCopyShareUrl);
+    setupAnnounce();
+    wireFaderDrag(el["bright-range"], el["bright-fader"]);
+    wireFaderDrag(el["vol-range"], el["vol-fader"]);
+
+    refresh();
+    loadFilters();
+    loadVoices();
+    refreshUpdate();
+    refreshCameras();
+    setInterval(refresh, REFRESH_INTERVAL_MS);
+    setInterval(refreshCameras, REFRESH_INTERVAL_MS);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

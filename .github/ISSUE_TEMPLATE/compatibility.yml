@@ -1,0 +1,28 @@
+name: Device compatibility
+description: Share results on another device or ROM
+title: "[Compatibility]: "
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device and generation
+    validations:
+      required: true
+  - type: input
+    id: rom
+    attributes:
+      label: Android version and ROM
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rusty Spotify Companion version
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Working and non-working features
+    validations:
+      required: true

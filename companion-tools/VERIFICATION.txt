@@ -1,0 +1,4 @@
+PASS: 7 LRC parser and track-key checks (standalone Kotlin/JVM compilation and run).
+PASS: demo-loop.mp4 inspected with ffprobe: h264, 480x480, yuv420p, 8 seconds, 184403 bytes.
+BLOCKED: ./gradlew :app:assembleDebug failed before Android compilation; Gradle 8.13 download UnknownHostException services.gradle.org. Android SDK unavailable.
+NOT TESTED: Android APK compile/install, live Spotify session, LRCLIB network lookup, local video rendering, artwork animation, reboot behaviour.

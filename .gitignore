@@ -1,0 +1,59 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+.kotlin
+.idea
+
+# Local environment / secrets (e.g. GH_TOKEN) — never commit
+.env
+
+# Rust build outputs
+/rust/target/
+# Standalone `cargo test` runs inside a vendored patch crate
+/rust/vendor/*/target/
+/rust/vendor/*/Cargo.lock
+.superpowers/
+.claude/
+
+# Local design scratch & dev artifacts — not part of the app
+sketches/
+design/
+*.mp4
+notes/
+
+# Local release procedure notes — kept locally, not tracked
+RELEASING.md
+
+# Knowledge-graph output from the graphify skill — local analysis, not app source
+graphify-out/
+# Architecture diagram exports from the archify skill — same: local analysis, not app source
+*.archify.json
+
+# showcase videos (not tracked for now)
+/videos/
+
+**/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.b64
+.env.*
+!.env.example
+*.log
+rollback-*/
+build-tools/
+!companion-tools/demo-loop.mp4

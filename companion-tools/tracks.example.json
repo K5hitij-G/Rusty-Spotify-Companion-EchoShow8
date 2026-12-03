@@ -1,0 +1,4 @@
+[
+  {"title": "Example song title", "artist": "Example artist", "file": "my-authorised-video.mp4"},
+  {"title": "Another song", "artist": "Example artist", "album": "Optional exact album name", "file": "another-loop.mp4"}
+]

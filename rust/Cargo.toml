@@ -1,0 +1,102 @@
+[package]
+name = "spotify_receiver_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# JNI for Android communication
+jni = "0.21"
+
+# Async Runtime
+tokio = { version = "1", features = ["full"] }
+futures = "0.3" # Required for StreamExt (discovery.next)
+
+# Logging
+log = "0.4"
+android_logger = "0.13"
+
+# Librespot (0.8.0 umbrella crate). default-features disabled to drop native-tls
+# (OpenSSL — painful on Android NDK) and the stock rodio/cpal audio backend. We
+# select rustls with compiled-in webpki roots (no host cert store / no OpenSSL)
+# and the pure-Rust libmdns zeroconf discovery backend. Audio output is our own
+# `Sink` over android.media.AudioTrack (src/audio_sink.rs), so no audio backend
+# feature — and therefore no cpal / AAudio / oboe / libc++ — is compiled in.
+librespot = { version = "0.8", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+    "with-libmdns",
+] }
+
+# Crypto
+sha1 = "0.10"
+hex = "0.4"
+
+# Patch librespot-audio with the fix from upstream PR #1722
+# (https://github.com/librespot-org/librespot/pull/1722): fall back to the next
+# CDN URL when a fetch returns a non-206 HTTP status, not only on transport errors.
+# Spotify began handing out a broken CDN edge host (HTTP 500/530) as the first
+# candidate for some accounts ~mid-June 2026 (see librespot issues #1725/#1723);
+# without the fallback, librespot 0.8.0 skips every track. Drop this once a
+# librespot release newer than 0.8.0 includes the fix.
+[patch.crates-io]
+librespot-audio = { path = "vendor/librespot-audio" }
+
+# Patch librespot-discovery so a failed Spotify Connect handshake answers the
+# client instead of killing the connection. In 0.8.0 the zeroconf HTTP service
+# ends in `.map(Result::unwrap)`, so any `Err` out of the `addUser` handler
+# panics the hyper connection task and the controller receives ZERO bytes —
+# which a Spotify client renders as "Connecting..." forever (see issue #9).
+# Drop this once a librespot release newer than 0.8.0 carries the fix.
+librespot-discovery = { path = "vendor/librespot-discovery" }
+# Patch librespot-core so a Spotify Connect credential is presented to login5
+# under the client id that actually minted it. In 0.8.0 the receiver offers only
+# its own platform's client id, so a credential handed over by a DESKTOP
+# controller is refused with INVALID_CREDENTIALS on an Android receiver and the
+# desktop client hangs on "Connecting..." forever, while the same account
+# connects fine from the phone (see issue #9). Drop this once a librespot
+# release newer than 0.8.0 carries the fix.
+librespot-core = { path = "vendor/librespot-core" }
+# Patch librespot-playback with a Spotify-style crossfade from upstream PR #1756
+# (https://github.com/librespot-org/librespot/pull/1756): `PlayerConfig::crossfade`
+# and `Player::set_crossfade()` overlap the ending track with the preloaded next
+# one (equal-power sin/cos ramp, capped at 12 s). 0.8.0 has no fade code at all
+# and its second decoder is private to the player, so this cannot be done from
+# outside the crate. The PR applies cleanly except for the
+# `PlayerCommand::SetCrossfade` arm of `handle_command`, which is re-added by
+# hand (its context in the PR is dev-branch-only code). Local change on top: the
+# PR blends a manual skip over the full crossfade too; here a track the listener
+# picks only gets a 30 ms declick (`SKIP_FADE`), so the crossfade is kept for one
+# track running into the next. Drop this once a librespot release newer than
+# 0.8.0 carries the feature (and re-check the skip behaviour).
+librespot-playback = { path = "vendor/librespot-playback" }
+# Patch librespot-connect with the fix from upstream PR #1795
+# (https://github.com/librespot-org/librespot/pull/1795): picking a track in a list
+# in the Spotify app played the FIRST track of the context instead. The app's
+# `skip_to` carries `"track_uri": ""` next to the `track_uid` that names the pick,
+# and 0.8.0 takes the empty uri, fails to find it and falls back to index 0. Empty
+# uri/uid now count as not provided. Drop this once a librespot release newer
+# than 0.8.0 carries the fix.
+librespot-connect = { path = "vendor/librespot-connect" }
+
+
+# Release profile. Cargo's stock release settings left ~10.5 MB of dead weight in
+# the shipped APK: the cdylib kept its full static symbol table (.symtab/.strtab
+# was 6.3 MB of the 18.1 MB arm64 core), and 16 codegen units meant no
+# cross-unit inlining across the librespot/tokio stack.
+#
+# `strip = "symbols"` drops .symtab/.strtab only — the dynamic symbol table
+# (.dynsym) survives, so JNI method resolution is unaffected.
+#
+# `panic` is deliberately left at the default `unwind`. tokio turns a panicking
+# task into a `JoinError` rather than taking down the process, and both the
+# vendored librespot-discovery handler and the hyper connection tasks rely on a
+# panic staying contained to one connection (see the [patch.crates-io] notes
+# above). `panic = "abort"` would trade a dropped Spotify connection for an app
+# crash — a bad deal for a few hundred KB.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

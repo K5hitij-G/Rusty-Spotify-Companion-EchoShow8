@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a reproducible problem
+title: "[Bug]: "
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device model and ROM
+      placeholder: Echo Show 8, Android 11 / LineageOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rusty Spotify Companion version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted logs or screenshots
+      description: Remove credentials and personal data.

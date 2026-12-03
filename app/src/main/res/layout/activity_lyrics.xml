@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/lyricsRoot" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:background="@color/bg_base">
+    <ImageView android:id="@+id/lyricsWash" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:scaleType="centerCrop"
+        android:importantForAccessibility="no"/>
+    <View android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="#99090B10" android:importantForAccessibility="no"/>
+    <LinearLayout android:id="@+id/lyricsContent" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:orientation="vertical"
+        android:padding="24dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="48dp"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <TextView android:id="@+id/tvLyricsLabel" android:layout_width="0dp"
+                android:layout_weight="1" android:layout_height="wrap_content"
+                android:fontFamily="@font/hanken_semibold" android:letterSpacing=".14"
+                android:text="LYRICS" android:textColor="@color/white" android:textSize="14sp"/>
+            <TextView android:id="@+id/tvLyricsHint" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="Tap a line to seek"
+                android:textSize="12sp" android:textColor="#BFFFFFFF" android:layout_marginEnd="14dp"/>
+            <ImageButton android:id="@+id/lyricsClose" android:layout_width="48dp" android:layout_height="48dp"
+                android:src="@drawable/ic_close" android:background="@drawable/bg_chrome_pill"
+                android:contentDescription="Close lyrics" android:padding="12dp" android:scaleType="fitCenter"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/lyricsSplit" android:layout_width="match_parent"
+            android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal">
+            <LinearLayout android:id="@+id/lyricsPlayer" android:layout_width="0dp"
+                android:layout_weight="0.41" android:layout_height="match_parent"
+                android:orientation="vertical" android:gravity="center" android:padding="12dp">
+                <com.google.android.material.card.MaterialCardView android:id="@+id/lyricsArtCard"
+                    android:layout_width="236dp" android:layout_height="236dp"
+                    app:cardCornerRadius="18dp" app:cardElevation="0dp">
+                    <ImageView android:id="@+id/lyricsCoverProbe" android:layout_width="match_parent"
+                        android:layout_height="match_parent" android:scaleType="centerCrop"
+                        android:contentDescription="Album artwork" android:background="@drawable/bg_album_art_placeholder"/>
+                </com.google.android.material.card.MaterialCardView>
+                <TextView android:id="@+id/tvLyricsTrack" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginTop="14dp"
+                    android:fontFamily="@font/bricolage_bold" android:gravity="center"
+                    android:textColor="@color/white" android:textSize="22sp" android:maxLines="2" android:ellipsize="end"/>
+                <TextView android:id="@+id/tvLyricsArtist" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:gravity="center"
+                    android:fontFamily="@font/hanken_regular" android:textSize="15sp"
+                    android:textColor="#CCFFFFFF" android:maxLines="1" android:ellipsize="end"/>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="horizontal" android:gravity="center" android:layout_marginTop="8dp">
+                    <ImageButton android:id="@+id/lyricsPrev" android:layout_width="48dp" android:layout_height="48dp"
+                        android:src="@drawable/ic_skip_previous" android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Previous track"/>
+                    <ImageButton android:id="@+id/lyricsPlay" android:layout_width="54dp" android:layout_height="54dp"
+                        android:src="@drawable/ic_pause" android:background="@drawable/bg_chrome_pill"
+                        android:layout_marginHorizontal="16dp" android:contentDescription="Play or pause" android:padding="12dp" android:scaleType="fitCenter"/>
+                    <ImageButton android:id="@+id/lyricsNext" android:layout_width="48dp" android:layout_height="48dp"
+                        android:src="@drawable/ic_skip_next" android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Next track"/>
+                </LinearLayout>
+                <TextView android:id="@+id/tvLyricsProvider" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:fontFamily="@font/hanken_regular" android:gravity="center" android:textColor="#AAFFFFFF" android:textSize="12sp"/>
+            </LinearLayout>
+            <FrameLayout android:id="@+id/lyricsReadingPane" android:layout_width="0dp" android:layout_weight=".59"
+                android:layout_height="match_parent" android:paddingStart="20dp" android:paddingEnd="8dp">
+                <ScrollView android:id="@+id/lyricsScroll" android:layout_width="match_parent"
+                    android:layout_height="match_parent" android:fadingEdgeLength="46dp"
+                    android:requiresFadingEdge="vertical" android:scrollbars="none">
+                    <LinearLayout android:id="@+id/lyricsContainer" android:layout_width="match_parent"
+                        android:layout_height="wrap_content" android:orientation="vertical"/>
+                </ScrollView>
+                <TextView android:id="@+id/tvLyricsStatus" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_gravity="center" android:gravity="center"
+                    android:padding="24dp" android:fontFamily="@font/hanken_regular" android:textColor="@color/white"
+                    android:textSize="18sp" android:visibility="gone"/>
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
+    <include layout="@layout/view_announcement_card" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:layout_gravity="top|center_horizontal" android:layout_marginTop="16dp"/>
+    <ImageView android:id="@+id/ivCameraShareGlyph" android:layout_width="22dp" android:layout_height="22dp"
+        android:layout_gravity="top|end" android:layout_marginTop="14dp" android:layout_marginEnd="14dp"
+        android:alpha=".85" android:contentDescription="Camera is being viewed" android:focusable="false"
+        android:src="@drawable/ic_mdi_cctv" android:visibility="gone" app:tint="@color/dot_amber"/>
+</FrameLayout>
