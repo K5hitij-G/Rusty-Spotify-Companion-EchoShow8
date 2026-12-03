@@ -1,17 +1,17 @@
 <div align="center">
 
-# Rusty Spotify Companion
+# SpotiWrap
 
 ### Enhance your Spotify experience on Echo Show 8.
 
 [![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Android](https://img.shields.io/badge/Android-8%2B-3DDC84)
 ![Echo Show](https://img.shields.io/badge/Tested-Echo%20Show%208-blue)
-[![Release](https://img.shields.io/badge/Release-v1.16.0-orange)](../../releases/latest)
+![Source version](https://img.shields.io/badge/Source-v2.0.0-orange)
 
 An unofficial Spotify display companion for unlocked Echo Show 8 devices running Android.
 
-**[Download APK](../../releases/latest) · [Installation](#installation) · [Screenshots](#screenshots) · [Credits](#credits)**
+**[Previous signed APK (v1.16.0)](../../releases/tag/v1.16.0) · [Installation](#installation) · [Screenshots](#screenshots) · [Credits](#credits)**
 
 </div>
 
@@ -19,15 +19,21 @@ An unofficial Spotify display companion for unlocked Echo Show 8 devices running
 
 ## About
 
-Rusty Spotify Companion gives an already-unlocked Echo Show 8 a dedicated, immersive Spotify interface. The official Spotify Android app handles login, streaming, audio and Spotify Connect; this companion adds a purpose-built landscape music display using Android's MediaSession APIs.
+SpotiWrap (formerly Rusty Spotify Companion) gives an already-unlocked Echo Show 8 a dedicated, immersive Spotify interface. The official Spotify Android app handles login, streaming, audio and Spotify Connect; this companion adds a purpose-built landscape music display using Android's MediaSession APIs.
 
 This is a **music-focused adaptation of [Rusty by SerafiniJose](https://github.com/SerafiniJose/rusty)**, not the full Rusty application. The original project has a much broader feature set, including smart-home dashboards, cameras and network media playback. If you want those features or an independent Spotify Connect receiver, visit the original Rusty repository.
 
 This adaptation was **vibe-coded with ChatGPT**, through iterative prompting and testing on physical Echo Show hardware. The original Rusty author and contributors deserve credit for the foundation, interface and substantial inherited code.
 
+## Project status
+
+**v2.0.0 is the final planned feature release for now.** Future updates are limited to bug fixes, security fixes and Spotify or Android compatibility maintenance. No new features are planned. The v2.0.0 source is available; a signed v2.0.0 APK is not yet published. The previous v1.16.0 APK remains available. Performance gains are not guaranteed on every interaction.
+
+![SpotiWrap icon](app/src/main/res/mipmap-xxxhdpi/ic_launcher.png)
+
 ## Screenshots
 
-Actual captures from the working application on a 1280 × 800 Echo Show 8, showing the NCS release Everything by Diamond Eyes and the existing interface. No simulated interface images are used.
+Historical v1.16.0 captures from the working application on a 1280 × 800 Echo Show 8, showing the NCS release Everything by Diamond Eyes and the existing interface. No simulated interface images are used.
 
 | Synchronized lyrics | Live Spotify queue |
 | --- | --- |
@@ -50,7 +56,7 @@ Featured track: [Diamond Eyes - Everything (NCS Release)](https://ncs.io/Everyth
 - **Immersive now playing:** album artwork, adaptive colors, adjustable background blur and playback controls.
 - **Official Spotify integration:** use your existing Spotify account and control the device through Spotify Connect.
 - **Synced lyrics:** LRCLIB lookup, automatic scrolling, current-line highlighting and tap-to-seek when supported.
-- **Live queue:** upcoming tracks when exposed by Spotify; edit the queue in Spotify itself.
+- **Live queue:** upcoming tracks with high-quality cover thumbnails when exposed by Spotify; edit the queue in Spotify itself.
 - **Audio-reactive visualizer:** NCS-inspired circular particle display.
 - **Ambient screensavers:** album-gradient clock, OLED-style clock and live visualizer.
 - **Local video loops:** optional MP4 artwork animations; not official Spotify Canvas retrieval.
@@ -75,21 +81,21 @@ Featured track: [Diamond Eyes - Everything (NCS Release)](https://ncs.io/Everyth
 | Android minimum | API 26 (Android 8.0); other devices unverified |
 | APK architecture | ARM64 and ARMv7 |
 | Application ID | `dev.rusty.app.companion` |
-| Version | 1.16.0 |
+| Version | 2.0.0 |
 | Stock Amazon firmware | Unsupported / unverified |
 
 ## Installation
 
 1. Install the official Spotify Android app on your already-unlocked Echo Show and sign in there.
-2. Download the signed APK from [Releases](../../releases/latest).
+2. For v2.0.0, build from source as described below. The previous signed v1.16.0 APK remains in [Releases](../../releases/tag/v1.16.0). Once a signed v2.0.0 APK is available, use the following installation command.
 3. Install it using Android Platform Tools:
 
 ```sh
 adb devices
-adb install -r Rusty-Spotify-Companion-v1.16.0.apk
+adb install -r SpotiWrap-v2.0.0.apk
 ```
 
-4. Launch Rusty Spotify Companion and grant notification access.
+4. Launch SpotiWrap and grant notification access.
 5. Start playback in Spotify, then return to the companion. Grant audio capture permission if you want the visualizer.
 
 See the [installation guide](docs/installation.md) and [troubleshooting](docs/troubleshooting.md). Earlier debug-signed development builds cannot be updated directly with a differently signed release APK.

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Rusty Spotify Companion</string>
+    <string name="app_name">SpotiWrap</string>
 
     <!-- Camera feature (Task 11) -->
     <string name="camera_grid_empty">No cameras yet. Add one in Settings.</string>

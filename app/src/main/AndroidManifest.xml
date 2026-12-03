@@ -110,7 +110,7 @@
             android:theme="@style/Theme.Rusty" />
 
         <service android:name=".SpotifySessionAccess"
-            android:label="Rusty Spotify Companion media access"
+            android:label="SpotiWrap media access"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>

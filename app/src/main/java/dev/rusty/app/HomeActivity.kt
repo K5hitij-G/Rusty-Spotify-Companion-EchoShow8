@@ -455,7 +455,7 @@ class HomeActivity : AppCompatActivity(), ShellHost {
             companionSetupShown = true
             androidx.appcompat.app.AlertDialog.Builder(this)
                 .setTitle("Connect official Spotify")
-                .setMessage("Allow Rusty Spotify Companion notification access so it can read Spotify's local media session. Open Spotify and play a song, then return here. Sign in only in the official Spotify app.")
+                .setMessage("Allow SpotiWrap notification access so it can read Spotify's local media session. Open Spotify and play a song, then return here. No Spotify login is needed in SpotiWrap.")
                 .setPositiveButton("Open settings") { _, _ ->
                     startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 }

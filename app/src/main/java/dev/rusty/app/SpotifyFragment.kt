@@ -34,6 +34,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.palette.graphics.Palette
 import coil.dispose
 import coil.load
@@ -119,16 +123,23 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
     private var artworkRequestId = 0
     private var appliedBlur = -1
     private var backgroundCover: Bitmap? = null
+    private var washJob: Job? = null
+    private var sliderWashJob: Job? = null
     private val refreshBlur = Runnable {
         if(view!=null && ::washImage.isInitialized) {
             val cover=backgroundCover ?: return@Runnable
             if(cover.isRecycled)return@Runnable
             val level=ArtworkProcessor.blurLevel(prefs)
             if(level==appliedBlur)return@Runnable
-            val wash=ArtworkProcessor.blurredWash(cover,level)
-            appliedBlur=level
-            if(dissolve!=null)pendingWash=wash
-            washImage.setImageBitmap(wash)
+            sliderWashJob?.cancel()
+            sliderWashJob=viewLifecycleOwner.lifecycleScope.launch {
+                val wash=withContext(Dispatchers.Default){ArtworkProcessor.blurredWash(cover,level)}
+                if(backgroundCover===cover && level==ArtworkProcessor.blurLevel(prefs)){
+                    appliedBlur=level
+                    if(dissolve!=null)pendingWash=wash
+                    washImage.setImageBitmap(wash)
+                }
+            }
         }
     }
 
@@ -288,6 +299,8 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
         landDissolve()
         albumArtImage.dispose()
         artworkRequestId++
+        washJob?.cancel()
+        sliderWashJob?.cancel()
         handler.removeCallbacks(refreshBlur)
         backgroundCover=null
         appliedBlur=-1
@@ -686,6 +699,9 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
         val url = state.coverArtUrl
         if (url == loadedCoverUrl) return
         loadedCoverUrl = url
+        artworkRequestId++
+        washJob?.cancel()
+        sliderWashJob?.cancel()
         // Two boundaries in quick succession (skip, skip): land the dissolve in flight first, so
         // its cover is the one the next dissolve fades over.
         landDissolve()
@@ -744,14 +760,30 @@ class SpotifyFragment : Fragment(), InsetAware, KeyEventTarget, ScreensaverExitT
                     Palette.from(bitmap).generate { palette ->
                         if (req != artworkRequestId) return@generate
                         if (view == null || viewLifecycleOwner.lifecycle.currentState < Lifecycle.State.STARTED) return@generate
-                        backgroundCover=bitmap
-                        appliedBlur=ArtworkProcessor.blurLevel(prefs)
-                        val artwork = ArtworkProcessor.fromPalette(palette, bitmap, DEFAULT_ACCENT, appliedBlur)
-                        if (dissolving) {
-                            startDissolve(artwork, state.autoAdvanced)
-                        } else {
-                            washImage.setImageBitmap(artwork.wash)
-                            applyAccent(artwork.accent)
+                        washJob?.cancel()
+                        washJob=viewLifecycleOwner.lifecycleScope.launch {
+                            // Keep the exact blur algorithm and dimensions, but off the UI thread.
+                            var level=ArtworkProcessor.blurLevel(prefs)
+                            var artwork=withContext(Dispatchers.Default){
+                                ArtworkProcessor.fromPalette(palette,bitmap,DEFAULT_ACCENT,level)
+                            }
+                            if(req!=artworkRequestId)return@launch
+                            val latest=ArtworkProcessor.blurLevel(prefs)
+                            if(latest!=level){
+                                level=latest
+                                artwork=withContext(Dispatchers.Default){
+                                    ArtworkProcessor.fromPalette(palette,bitmap,DEFAULT_ACCENT,level)
+                                }
+                            }
+                            if(req!=artworkRequestId || view==null)return@launch
+                            backgroundCover=bitmap
+                            appliedBlur=level
+                            if (dissolving) {
+                                startDissolve(artwork, state.autoAdvanced)
+                            } else {
+                                washImage.setImageBitmap(artwork.wash)
+                                applyAccent(artwork.accent)
+                            }
                         }
                     }
                 }

@@ -6,8 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Handler
-import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -16,18 +14,24 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.core.content.res.ResourcesCompat
-import coil.ImageLoader
+import coil.imageLoader
 import coil.request.Disposable
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import coil.size.Size
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.lifecycle.lifecycleScope
 
 /** Read-only Spotify queue, styled to match the fullscreen lyrics experience. */
 object CompanionQueue {
+    // Shared across dialog lifetimes, including requests finishing after dismissal.
+    private val thumbnailSlots=Semaphore(3)
     fun show(activity: HomeActivity) {
         val ui = CompanionCard(activity)
         val prefs=activity.getSharedPreferences("spotify_receiver_prefs",Context.MODE_PRIVATE)
@@ -90,7 +94,6 @@ object CompanionQueue {
         head.addView(action("Edit in Spotify"){dialog.dismiss();CompanionSpotifyLinks.home(activity)},
             LinearLayout.LayoutParams(-2,-2).apply{marginEnd=ui.dp(8)})
         head.addView(action("Done"){dialog.dismiss()},LinearLayout.LayoutParams(-2,-2))
-        val handler=Handler(Looper.getMainLooper())
         var previous:OfficialSpotifySession.Companion.QueueSnapshot?=null
         var first=true
         var artUrl:String?=null
@@ -98,10 +101,70 @@ object CompanionQueue {
         var generation=0
         var artRequest:Disposable?=null
         var artJob:Job?=null
-        val loader=ImageLoader(activity)
+        // Reuse Coil's process-wide cache instead of creating a separate loader on each opening.
+        val loader=activity.imageLoader
         var currentCover:Bitmap?=null
         var currentThumb:ImageView?=null
         var previousPalette:List<Int>?=null
+        // Load visible covers only. The shared Coil loader keeps its memory/disk caches
+        // across queue openings; limit concurrent work on the Echo Show's small CPU.
+        val thumbnailLoader=loader
+        data class Thumbnail(val row:View,val view:ImageView,
+            val song:OfficialSpotifySession.Companion.QueueSong,
+            var job:Job?=null,var finished:Boolean=false,
+            var attempts:Int=0,var retryAt:Long=0L)
+        val thumbnails=mutableListOf<Thumbnail>()
+        // Decode at twice the actual rendered size, bounded even on high-DPI devices.
+        val thumbnailSize=(ui.dp(44)*2).coerceIn(96,192)
+        fun clearThumbnails(){
+            thumbnails.forEach{it.job?.cancel()}
+            thumbnails.clear()
+        }
+        fun showCover(view:ImageView,drawable:android.graphics.drawable.Drawable){
+            view.setPadding(0,0,0,0)
+            view.scaleType=ImageView.ScaleType.CENTER_CROP
+            view.setImageDrawable(drawable)
+        }
+        fun loadVisibleThumbnails(){
+            if(!dialog.isShowing||scroll.height<=0)return
+            val top=scroll.scrollY-ui.dp(65)
+            val bottom=scroll.scrollY+scroll.height+ui.dp(65)
+            thumbnails.forEach { item ->
+                if(item.row.bottom<=top||item.row.top>=bottom){
+                    item.job?.cancel();item.job=null
+                }else if(!item.finished&&item.job?.isActive!=true &&
+                    item.attempts<3 && android.os.SystemClock.elapsedRealtime()>=item.retryAt){
+                    item.job=activity.lifecycleScope.launch{
+                        thumbnailSlots.withPermit {
+                            suspend fun load(urls:List<String>):Boolean{
+                                for(url in urls){
+                                    val result=thumbnailLoader.execute(
+                                        ImageRequest.Builder(activity).data(url)
+                                            .size(thumbnailSize,thumbnailSize).allowHardware(false).build())
+                                    if(result is SuccessResult){
+                                        if(dialog.isShowing)showCover(item.view,result.drawable)
+                                        return true
+                                    }
+                                }
+                                return false
+                            }
+                            val direct=load(item.song.artworkUrls)
+                            val loaded=direct || (item.song.trackReference?.let { track ->
+                                    val urls=withContext(Dispatchers.IO){
+                                        QueueArtwork.lookup(track)
+                                    }
+                                    load(urls.filterNot { it in item.song.artworkUrls })
+                                } ?: false)
+                            item.finished=loaded
+                            if(!loaded){
+                                item.attempts++
+                                item.retryAt=android.os.SystemClock.elapsedRealtime()+35_000L
+                            }
+                        }
+                    }
+                }
+            }
+        }
         fun updateArtwork(){
             val url=store.snapshot.state.coverArtUrl
             val level=ArtworkProcessor.blurLevel(prefs)
@@ -113,13 +176,17 @@ object CompanionQueue {
             artUrl=url;blurLevel=level
             val token=++generation
             artRequest?.dispose();artJob?.cancel()
-            currentCover=null;currentThumb?.setImageDrawable(null);wash.setImageDrawable(null)
+            currentCover=null;currentThumb?.apply{
+                setPadding(ui.dp(10),ui.dp(10),ui.dp(10),ui.dp(10))
+                scaleType=ImageView.ScaleType.CENTER_INSIDE
+                setImageResource(R.drawable.ic_music_note)
+            };wash.setImageDrawable(null)
             if(url.isNullOrBlank())return
             val request=ImageRequest.Builder(activity).data(url).size(Size.ORIGINAL).allowHardware(false)
                 .target(onSuccess={ drawable ->
                     val bitmap=(drawable as? BitmapDrawable)?.bitmap
                     if(bitmap!=null&&token==generation&&dialog.isShowing){
-                        currentCover=bitmap;currentThumb?.setImageBitmap(bitmap)
+                        currentCover=bitmap;currentThumb?.let{showCover(it,drawable)}
                         artJob=activity.lifecycleScope.launch{
                             val blurred=withContext(Dispatchers.Default){ArtworkProcessor.blurredWash(bitmap,level)}
                             if(token==generation&&dialog.isShowing)wash.setImageBitmap(blurred)
@@ -128,13 +195,12 @@ object CompanionQueue {
                 }).build()
             artRequest=loader.enqueue(request)
         }
-        fun render(){
-            updateArtwork()
-            val queue=OfficialSpotifySession.queueSnapshot()
-            if(!first&&previous==queue)return
+        fun render(queue:OfficialSpotifySession.Companion.QueueSnapshot?){
+            if(!first&&previous==queue){loadVisibleThumbnails();return}
             first=false;previous=queue
             val scrollY=scroll.scrollY
             currentThumb=null
+            clearThumbnails()
             body.removeAllViews()
             if(queue==null||queue.songs.isEmpty()){
                 description.text="Spotify has not published a queue for this session."
@@ -142,26 +208,34 @@ object CompanionQueue {
                 return
             }
             val index=queue.songs.indexOfFirst{it.id==queue.activeId}
-            fun songRow(song:OfficialSpotifySession.Companion.QueueSong,position:String,active:Boolean){
+            android.util.Log.d("CompanionQueueArt","Queue items=${queue.songs.size}, direct=${queue.songs.count{it.artworkUrls.isNotEmpty()}}, bitmaps=${queue.songs.count{it.artworkBitmap!=null}}, track references=${queue.songs.count{it.trackReference!=null}}")
+            val supportsJump=OfficialSpotifySession.supportsQueueJump()
+            fun songRow(song:OfficialSpotifySession.Companion.QueueSong,active:Boolean){
                 val row=LinearLayout(activity).apply{
                     orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
                     minimumHeight=ui.dp(if(active)66 else 57)
                     setPadding(ui.dp(9),ui.dp(6),ui.dp(9),ui.dp(6))
                     if(active)background=rounded(0x20ffffff,ui.dp(14).toFloat())
                 }
-                if(active){
-                    val thumb=ImageView(activity).apply{
+                val thumb=ImageView(activity).apply{
+                    scaleType=ImageView.ScaleType.CENTER_INSIDE
+                    background=rounded(0x22ffffff,ui.dp(8).toFloat())
+                    clipToOutline=true
+                    importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setPadding(ui.dp(10),ui.dp(10),ui.dp(10),ui.dp(10))
+                    setImageResource(R.drawable.ic_music_note)
+                    song.artworkBitmap?.let{
+                        setPadding(0,0,0,0)
                         scaleType=ImageView.ScaleType.CENTER_CROP
-                        background=rounded(0x22ffffff,ui.dp(8).toFloat())
-                        clipToOutline=true
-                        contentDescription="Current album artwork"
-                        currentCover?.let{setImageBitmap(it)}
+                        setImageBitmap(it)
                     }
+                }
+                row.addView(thumb,LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)).apply{marginEnd=ui.dp(14)})
+                if(active){
                     currentThumb=thumb
-                    row.addView(thumb,LinearLayout.LayoutParams(ui.dp(44),ui.dp(44)).apply{marginEnd=ui.dp(14)})
-                }else{
-                    row.addView(label(position,14f,.50f).apply{gravity=Gravity.CENTER},
-                        LinearLayout.LayoutParams(ui.dp(44),-2).apply{marginEnd=ui.dp(14)})
+                    currentCover?.let{showCover(thumb,BitmapDrawable(activity.resources,it))}
+                }else if(song.artworkUrls.isNotEmpty()||song.trackReference!=null){
+                    thumbnails.add(Thumbnail(row,thumb,song))
                 }
                 val words=ui.column()
                 words.addView(label(song.title.ifBlank{"Unknown track"},if(active)21f else 18f,
@@ -173,7 +247,7 @@ object CompanionQueue {
                     maxLines=1;ellipsize=TextUtils.TruncateAt.END
                 })
                 row.addView(words,LinearLayout.LayoutParams(0,-2,1f))
-                if(!active&&OfficialSpotifySession.supportsQueueJump()){
+                if(!active&&supportsJump){
                     row.addView(action("Play"){OfficialSpotifySession.jumpToQueueItem(song.id)})
                 }
                 body.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=ui.dp(3)})
@@ -182,29 +256,38 @@ object CompanionQueue {
                 val upcoming=queue.songs.drop(index+1)
                 description.text="${upcoming.size} upcoming · Live Spotify queue"
                 section(body,"Now playing")
-                songRow(queue.songs[index],"♪",true)
+                songRow(queue.songs[index],true)
                 section(body,"Up next")
                 if(upcoming.isEmpty())body.addView(label("No further tracks are exposed in this queue.",15f,.7f))
-                upcoming.forEachIndexed{i,song->songRow(song,(i+1).toString(),false)}
+                upcoming.forEach{song->songRow(song,false)}
             }else{
                 description.text="Spotify published ${queue.songs.size} items; current position is unavailable."
                 section(body,"Published queue")
-                queue.songs.forEachIndexed{i,song->songRow(song,(i+1).toString(),false)}
+                queue.songs.forEach{song->songRow(song,false)}
             }
-            scroll.post{scroll.scrollTo(0,scrollY)}
+            scroll.post{scroll.scrollTo(0,scrollY);loadVisibleThumbnails()}
         }
-        val refresh=object:Runnable{
-            override fun run(){if(dialog.isShowing){render();handler.postDelayed(this,2000L)}}
-        }
+        var refreshJob:Job?=null
         dialog.setOnDismissListener{
-            handler.removeCallbacks(refresh)
-            generation++;artRequest?.dispose();artJob?.cancel();loader.shutdown()
+            refreshJob?.cancel()
+            clearThumbnails()
+            scroll.setOnScrollChangeListener(null as View.OnScrollChangeListener?)
+            generation++;artRequest?.dispose();artJob?.cancel()
             currentCover=null;currentThumb=null;wash.setImageDrawable(null)
             activity.keepAlive();activity.reassertImmersiveIfEnabled()
         }
+        scroll.setOnScrollChangeListener { _,_,_,_,_->loadVisibleThumbnails() }
         dialog.show()
         dialog.window?.setDimAmount(.20f)
         dialog.applyCardSize(activity,.78f)
-        render();handler.postDelayed(refresh,2000L)
+        refreshJob=activity.lifecycleScope.launch {
+            while(dialog.isShowing){
+                updateArtwork()
+                val queue=withContext(Dispatchers.IO){OfficialSpotifySession.queueSnapshot()}
+                if(!dialog.isShowing)break
+                render(queue)
+                delay(2000L)
+            }
+        }
     }
 }

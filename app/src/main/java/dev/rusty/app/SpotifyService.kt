@@ -209,7 +209,7 @@ class SpotifyService : Service() {
         )
 
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle("SpotiWrap")
             .setContentText("Monitoring official Spotify")
             .setSmallIcon(R.drawable.ic_stat_receiver)
             .setGroup(ServiceNotifications.GROUP_KEY)

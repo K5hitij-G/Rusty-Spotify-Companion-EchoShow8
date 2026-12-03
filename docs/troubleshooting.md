@@ -8,4 +8,4 @@
 - **App update fails:** check package and signing certificate compatibility. Do not remove the app until you understand the settings-loss implications.
 - **Slow animations:** choose the clock temporarily; performance improvements are on the roadmap.
 
-For diagnosis: `adb logcat -s OfficialSpotifySession CompanionLyrics CompanionSpectrum AndroidRuntime`. Redact personal data and private URLs before sharing logs. File a bug report with device, ROM, Rusty Spotify Companion version, steps and relevant evidence.
+For diagnosis: `adb logcat -s OfficialSpotifySession CompanionLyrics CompanionSpectrum AndroidRuntime`. Redact personal data and private URLs before sharing logs. File a bug report with device, ROM, SpotiWrap version, steps and relevant evidence.

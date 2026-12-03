@@ -87,6 +87,7 @@ class LyricsActivity : AppCompatActivity() {
     // value at request time and bails out if a newer request has superseded it or the activity is
     // no longer at least STARTED.
     private var artworkRequestId = 0
+    private var washJob: Job? = null
 
     // Background: a per-track artwork accent this screen derives itself (so it is never stale),
     // overridden by the lyrics API's own background color when the response carries one.
@@ -501,16 +502,23 @@ class LyricsActivity : AppCompatActivity() {
 
     /** Derives this track's accent straight from its cover so the fallback color is never stale. */
     private fun loadArtworkAccent(url: String?) {
+        washJob?.cancel()
+        val req = ++artworkRequestId
         if (url.isNullOrBlank()) return
         val requestedFor = currentTrackId
-        val req = ++artworkRequestId
         coverProbe.load(url) {
             allowHardware(false)
             size(coil.size.Size.ORIGINAL)
             listener(onSuccess = { _, result ->
                 val bitmap = (result.drawable as? BitmapDrawable)?.bitmap ?: return@listener
-                val blurred=ArtworkProcessor.blurredWash(bitmap,ArtworkProcessor.blurLevel(getSharedPreferences("spotify_receiver_prefs",MODE_PRIVATE)))
-                if(req==artworkRequestId)wash.setImageBitmap(blurred)
+                if(req!=artworkRequestId)return@listener
+                val blur=ArtworkProcessor.blurLevel(getSharedPreferences("spotify_receiver_prefs",MODE_PRIVATE))
+                washJob?.cancel()
+                washJob=lifecycleScope.launch {
+                    val blurred=withContext(Dispatchers.Default){ArtworkProcessor.blurredWash(bitmap,blur)}
+                    if(req==artworkRequestId && !isDestroyed && requestedFor==currentTrackId)
+                        wash.setImageBitmap(blurred)
+                }
                 Palette.from(bitmap).generate { palette ->
                     // Bail if a newer artwork request has superseded this one or the activity is gone.
                     if (req != artworkRequestId) return@generate
@@ -537,6 +545,7 @@ class LyricsActivity : AppCompatActivity() {
         CameraShareStatus.removeListener(cameraShareGlyphListener)
         announcementCard.detach()
         coverProbe.dispose()
+        washJob?.cancel()
         wash.setImageDrawable(null)
         artworkRequestId++   // invalidate any in-flight Palette callback
         super.onDestroy()

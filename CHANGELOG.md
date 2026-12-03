@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.0 - SpotiWrap (final planned feature release)
+
+- Renamed to SpotiWrap with a matte grey launcher icon.
+- High-quality queue cover thumbnails, bounded caching and retry handling.
+- Improved exact-track artwork fallback and stricter LRCLIB matching for featured artists and Smart Shuffle metadata.
+- Background artwork processing and queue retrieval moved off the UI thread; shared image loader.
+- No custom Spotify Connect selector or account authorization; official Spotify handles device selection.
+- Final planned feature release for now; future updates are limited to fixes and compatibility maintenance.
+- Short device benchmarks showed mixed frame smoothness results; not a guaranteed speedup.
+
 ## v1.16.0 — Initial release
 
 First release of Rusty Spotify Companion for unlocked Echo Show 8 devices, derived from Rusty 2.8.2.

@@ -29,11 +29,14 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
     private var closed = false
     private var artKey: String? = null
     private var artUrl: String? = null
-    private var artSequence = 0L
+    private val artSequence = java.util.concurrent.atomic.AtomicLong()
     private val artworkWorker = Executors.newSingleThreadExecutor()
     private var artworkJob: java.util.concurrent.Future<*>? = null
     private var artGeneration = 0L
     private var artAttemptAt = 0L
+    private var artAttempts = 0
+    private var artResolved = false
+    private var artSize = 0
     private var lastEvent: ReceiverDashboardPlaybackEvent? = null
     private var lastPermission: Boolean? = null
     private val tick = object : Runnable {
@@ -84,10 +87,26 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
         // A stable local identity is sufficient for lyric reloads and clip selection.
         // This is NOT a Spotify ID, and is never submitted to Spotify endpoints.
         val trackId = if (title.isNullOrBlank()) null else CompanionTrack.key(key)
-        if (key != artKey || (artUrl == null && SystemClock.elapsedRealtime()-artAttemptAt>15000L)) {
+        val changed = key != artKey
+        if (changed || (!artResolved && artAttempts < 3 &&
+                artworkJob?.isDone != false && SystemClock.elapsedRealtime()-artAttemptAt>30000L)) {
+            if (changed) {
+                artAttempts = 0; artResolved = false; artSize = 0; artUrl = null
+            }
             artKey = key
             artAttemptAt = SystemClock.elapsedRealtime()
-            loadArtwork(metadata, key)
+            artAttempts++
+            val exactTrack = QueueArtwork.trackReference(metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID))
+                ?: runCatching {
+                    controller?.queue?.firstOrNull { it.queueId == state.activeQueueItemId }
+                        ?.description?.let { description ->
+                            if (description.title?.toString() == title)
+                                QueueArtwork.trackReference(description.mediaId)
+                                    ?: QueueArtwork.trackReference(description.mediaUri?.toString())
+                            else null
+                        }
+                }.getOrNull()
+            loadArtwork(metadata, key, exactTrack)
             // Probe exposed metadata only; no private Spotify endpoints or credentials.
             android.util.Log.d("CompanionCanvas", "Media metadata keys: " + metadata.keySet().sorted().joinToString())
             android.util.Log.d("CompanionCanvas", "Media extras keys: " + controller?.extras?.keySet()?.sorted()?.joinToString())
@@ -101,43 +120,63 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
             elapsedMs = position, durationMs = duration, queueUnavailable = true))
     }
 
-    private fun loadArtwork(metadata: MediaMetadata, key: String) {
+    private fun loadArtwork(metadata: MediaMetadata, key: String, exactTrack: String?) {
         artworkJob?.cancel(true)
         val generation = ++artGeneration
         val bitmap = listOf(MediaMetadata.METADATA_KEY_ART,MediaMetadata.METADATA_KEY_ALBUM_ART,
             MediaMetadata.METADATA_KEY_DISPLAY_ICON).mapNotNull { metadata.getBitmap(it) }
             .maxByOrNull { it.width.toLong()*it.height }
-        val fallbackSize = bitmap?.let { minOf(it.width,it.height) } ?: 0
-        artUrl = bitmap?.let { saveArtwork(it) }
+        val sessionSize = bitmap?.let { minOf(it.width,it.height) } ?: 0
+        if (artUrl == null && bitmap != null) {
+            artUrl = saveArtwork(bitmap)
+            if (artUrl != null) artSize = sessionSize
+        }
+        val fallbackSize = artSize
         val references = listOf("com.spotify.music.extra.ART_HTTPS_URI",MediaMetadata.METADATA_KEY_ART_URI,
             MediaMetadata.METADATA_KEY_ALBUM_ART_URI,MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
             .mapNotNull { metadata.getString(it) }.distinct()
         val urls = references.flatMap { artworkCandidates(it) }.distinct()
         android.util.Log.d("CompanionArt","Image reference types: "+references.joinToString { val u=Uri.parse(it); "${u.scheme}://${u.host ?: ""}" })
         android.util.Log.d("CompanionArt","Session artwork ${bitmap?.width ?: 0}x${bitmap?.height ?: 0}; published CDN candidates=${urls.size}")
-        if(urls.isEmpty() || fallbackSize>=1024)return
+        if(fallbackSize>=1024){artResolved=true;return}
+        if(urls.isEmpty() && exactTrack==null)return
         artworkJob=artworkWorker.submit {
-            for(url in urls){
-                if(Thread.currentThread().isInterrupted)break
-                val full=fetchArtwork(url) ?: continue
-                if(minOf(full.width,full.height)>fallbackSize || fallbackSize==0){
-                    handler.post {
-                        try{
-                            if(!closed && artKey==key && generation==artGeneration){
-                                val upgraded=saveArtwork(full)
-                                if(upgraded!=null){
-                                    artUrl=upgraded
-                                    android.util.Log.d("CompanionArt","Using CDN artwork ${full.width}x${full.height}")
+            fun tryUrls(candidates:List<String>, exact:Boolean):Boolean {
+                for(url in candidates){
+                    if(Thread.currentThread().isInterrupted)return false
+                    val full=fetchArtwork(url) ?: continue
+                    // A verified exact-track image can replace a generic session placeholder
+                    // even when both have the same dimensions. Keep a sharper session image
+                    // if the provider only offers a smaller thumbnail.
+                    if(minOf(full.width,full.height)>fallbackSize ||
+                        (exact && minOf(full.width,full.height)>=minOf(fallbackSize,300)) ||
+                        fallbackSize==0){
+                        val width=full.width
+                        val height=full.height
+                        // PNG encoding and palette extraction must not block animation/input.
+                        val prepared=try { prepareArtwork(full) } finally { full.recycle() }
+                        if(prepared!=null){
+                            handler.post {
+                                if(!closed && artKey==key && generation==artGeneration){
+                                    artUrl=prepared.first
+                                    CompanionPalette.apply(prepared.second)
+                                    artSize=minOf(width,height)
+                                    artResolved=true
+                                    android.util.Log.d("CompanionArt","Using CDN artwork ${width}x${height}")
                                     runCatching { refresh() }
                                 }
                             }
-                        }finally{full.recycle()}
-                    }
-                    break
-                }else{
+                            return true
+                        }
+                    }else{
                     android.util.Log.d("CompanionArt","CDN artwork ${full.width}x${full.height}; keeping session image")
                     full.recycle()
+                    }
                 }
+                return false
+            }
+            if(!tryUrls(urls,false) && exactTrack!=null && !Thread.currentThread().isInterrupted){
+                tryUrls(QueueArtwork.lookup(exactTrack).filterNot { it in urls },true)
             }
         }
     }
@@ -184,18 +223,24 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
         }finally{connection.disconnect()}
     }.getOrNull()
 
-    private fun saveArtwork(bitmap: Bitmap): String? {
+    private fun saveArtwork(bitmap: Bitmap): String? =
+        prepareArtwork(bitmap)?.let { (url,palette) ->
+            CompanionPalette.apply(palette)
+            url
+        }
+
+    private fun prepareArtwork(bitmap: Bitmap): Pair<String,List<Int>>? {
         return runCatching {
-            CompanionPalette.update(bitmap)
+            val palette=CompanionPalette.extract(bitmap)
             val dir = File(context.cacheDir, "companion-art").apply { mkdirs() }
-            val file = File(dir, "art-${SystemClock.elapsedRealtime()}-${artSequence++}.png")
+            val file = File(dir, "art-${SystemClock.elapsedRealtime()}-${artSequence.getAndIncrement()}.png")
             val ratio = minOf(1f, 1024f / maxOf(bitmap.width, bitmap.height))
             val scaled = if (ratio < 1f) Bitmap.createScaledBitmap(bitmap,
                 (bitmap.width * ratio).toInt().coerceAtLeast(1), (bitmap.height * ratio).toInt().coerceAtLeast(1), true) else bitmap
             try { file.outputStream().use { check(scaled.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
             finally { if (scaled !== bitmap) scaled.recycle() }
             dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
-            android.net.Uri.fromFile(file).toString()
+            android.net.Uri.fromFile(file).toString() to palette
         }.getOrNull()
     }
 
@@ -227,7 +272,12 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
             intent.send()
             true
         }.getOrDefault(false)
-        data class QueueSong(val id: Long, val title: String, val artist: String)
+        data class QueueSong(val id: Long, val title: String, val artist: String,
+            val artworkUrls: List<String> = emptyList(), val trackReference: String? = null,
+            val bitmapArea: Long = 0) {
+            // Binder can return a fresh Bitmap instance on each poll. Keep it out of equality.
+            var artworkBitmap: Bitmap? = null
+        }
         data class QueueSnapshot(val activeId: Long?, val songs: List<QueueSong>)
         fun supportsQueueJump(): Boolean =
             ((current?.playbackState?.actions ?: 0L) and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) != 0L
@@ -242,8 +292,17 @@ class OfficialSpotifySession(private val context: Context, private val store: Re
             val items = controller.queue ?: return null
             QueueSnapshot(controller.playbackState?.activeQueueItemId, items.map { item ->
                 val description = item.description
+                val bitmap = description.iconBitmap
+                val urls = listOf(description.iconUri?.toString(),
+                    description.extras?.getString("com.spotify.music.extra.ART_HTTPS_URI"))
+                    .flatMap(QueueArtwork::candidates).distinct()
+                val track = sequenceOf(description.mediaId, description.mediaUri?.toString())
+                    .mapNotNull(QueueArtwork::trackReference).firstOrNull()
                 QueueSong(item.queueId, description.title?.toString().orEmpty(),
-                    description.subtitle?.toString().orEmpty().ifBlank { description.description?.toString().orEmpty() })
+                    description.subtitle?.toString().orEmpty().ifBlank { description.description?.toString().orEmpty() },
+                    urls, track, bitmap?.let { it.width.toLong() * it.height } ?: 0L).also {
+                    it.artworkBitmap = bitmap
+                }
             })
         }.getOrNull()
     }
